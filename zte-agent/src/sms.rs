@@ -9,6 +9,15 @@ use crate::handlers::AppState;
 use crate::ubus;
 
 const SMS_DB_PATH: &str = "/etc_rw/ztembb/ztesms/sms_db/sms.db";
+/// zte_topsw_wms stores this key instead of an incoming MMS notification and drops the
+/// notification itself, so the message cannot be fetched; the firmware screen translates it.
+const MMS_PLACEHOLDER: &str = "multimedia_information";
+const MMS_TEXT: &str = "MMS message (the router can't download MMS)";
+
+/// The text to show for a stored message body.
+pub(crate) fn message_text(content: String) -> String {
+    if content == MMS_PLACEHOLDER { MMS_TEXT.to_string() } else { content }
+}
 
 pub(crate) fn query_database(sql: &str, max_bytes: u64) -> Result<String, &'static str> {
     let mut child = Command::new("/usr/bin/sqlite3")
@@ -133,7 +142,7 @@ fn restore_message_text(data: &mut Value, rows: &str) -> Result<(), &'static str
         if fields.len() != 3 { return Err("invalid_sms_text_row"); }
         let id: u64 = fields[0].parse().map_err(|_| "invalid_sms_text_row")?;
         let sender = decode_database_text(fields[1])?;
-        let content = decode_database_text(fields[2])?;
+        let content = message_text(decode_database_text(fields[2])?);
         if stored.insert(id, (sender, content)).is_some() { return Err("duplicate_sms_text_row"); }
     }
     let messages = data.get_mut("messages").and_then(Value::as_array_mut).ok_or("invalid_sms_list")?;
@@ -322,6 +331,18 @@ mod tests {
                 assert_eq!(data["messages"][index][key],original["messages"][index][key]);
             }
         }
+    }
+
+    #[test]
+    fn the_firmware_mms_placeholder_reads_as_an_mms() {
+        let mut data=json!({"messages":[{"id":1,"content":"opaque"},{"id":2,"content":"opaque"}]});
+        let placeholder = "multimedia_information".encode_utf16().map(|unit| format!("{unit:04X}")).collect::<String>();
+        let rows = format!("1\t{}\t{}\n2\t{}\t{}\n",hex("1068"),hex(&placeholder),hex("+31"),hex("multimedia_information here"));
+        restore_message_text(&mut data,&rows).unwrap();
+        assert_eq!(decode_database_text(&hex(data["messages"][0]["content"].as_str().unwrap())).unwrap(),
+            "MMS message (the router can't download MMS)");
+        assert_eq!(decode_database_text(&hex(data["messages"][1]["content"].as_str().unwrap())).unwrap(),
+            "multimedia_information here");
     }
 
     #[test]

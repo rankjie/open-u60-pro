@@ -1556,11 +1556,11 @@ fn fetch_new_messages(after_id: u64) -> Result<Vec<DecodedSms>, String> {
             sender_raw.to_string()
         };
 
-        let content = if is_ucs2_hex(content_raw) {
+        let content = crate::sms::message_text(if is_ucs2_hex(content_raw) {
             decode_ucs2_hex(content_raw)
         } else {
             content_raw.to_string()
-        };
+        });
 
         messages.push(DecodedSms {
             id,

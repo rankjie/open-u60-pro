@@ -1,4 +1,4 @@
-use crate::sms::{decode_database_text as decode, query_database as query};
+use crate::sms::{decode_database_text as decode, message_text, query_database as query};
 use crate::remote_calling::storage::{private_read, private_write};
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -240,7 +240,7 @@ fn event_from_row(id: u64, row: &str, line: Value) -> Result<Event, &'static str
     let fields: Vec<_> = row.trim_end_matches('\n').split('\t').collect();
     if fields.len() != 5 { return Err("sms_message_disappeared"); }
     let sender = decode(fields[0])?;
-    let content = decode(fields[1])?;
+    let content = message_text(decode(fields[1])?);
     let date = decode(fields[2])?;
     let tag: u8 = fields[3].parse().map_err(|_| "invalid_sms_metadata")?;
     let store = decode(fields[4])?;
