@@ -38,7 +38,8 @@ struct SMSConversationView: View {
                         }
                         SMSBubbleView(message: item.message,
                                       isLatest: item.message.id == messages.last?.id,
-                                      showsLine: item.showsLine)
+                                      showsLine: item.showsLine,
+                                      viewModel: viewModel)
                             .id(item.message.id)
                     }
                 }
@@ -127,6 +128,7 @@ private struct SMSBubbleView: View {
     let message: SMSMessage
     let isLatest: Bool
     let showsLine: Bool
+    let viewModel: SMSViewModel
 
     private var isOutgoing: Bool { !message.tag.isIncoming }
 
@@ -135,12 +137,16 @@ private struct SMSBubbleView: View {
             if isOutgoing { Spacer(minLength: 60) }
 
             VStack(alignment: isOutgoing ? .trailing : .leading, spacing: 2) {
-                Text(message.content)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 10)
-                    .background(isOutgoing ? Color.green : Color(.systemGray5), in: RoundedRectangle(cornerRadius: 18))
-                    .foregroundStyle(isOutgoing ? .white : .primary)
-                    .textSelection(.enabled)
+                if let mms = message.mms {
+                    MMSCard(mms: mms, viewModel: viewModel)
+                } else {
+                    Text(message.content)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(isOutgoing ? Color.green : Color(.systemGray5), in: RoundedRectangle(cornerRadius: 18))
+                        .foregroundStyle(isOutgoing ? .white : .primary)
+                        .textSelection(.enabled)
+                }
                 if !isOutgoing, let code = SMSParser.verificationCode(in: message.content) {
                     CodeChip(code: code).padding(.top, 2)
                 }

@@ -297,6 +297,67 @@ final class SMSViewModel {
 
     // MARK: - Mark Read
 
+    // MARK: - MMS
+
+    enum MMSDownloadStart { case started, needsRoamingConfirmation }
+
+    /// Asks the router to fetch an MMS. Abroad the agent refuses until the user has confirmed
+    /// the roaming charge, which the caller asks for on `.needsRoamingConfirmation`.
+    func downloadMMS(_ id: UUID, roamingConfirmed: Bool) async throws -> MMSDownloadStart {
+        do {
+            _ = try await client.postJSON("/api/mms/\(id.uuidString)/download", body: ["roamingConfirmed": roamingConfirmed])
+        } catch AgentError.serverError(let code) where code == "roaming_confirmation_required" {
+            return .needsRoamingConfirmation
+        }
+        updateMMS(id) { $0.status = .downloading; $0.error = nil }
+        Task { await followMMS(id) }
+        return .started
+    }
+
+    /// Polls a download until the router reports its outcome.
+    private func followMMS(_ id: UUID) async {
+        let deadline = Date().addingTimeInterval(240)
+        while Date() < deadline {
+            try? await Task.sleep(for: .seconds(2))
+            guard let data = try? await client.getJSON("/api/mms/\(id.uuidString)", retryOnUnauthorized: true),
+                  let info = try? MMSInfo.decode(data), info.status != .downloading else { continue }
+            updateMMS(id) { $0 = info }
+            return
+        }
+        await refresh()
+    }
+
+    private func updateMMS(_ id: UUID, _ change: (inout MMSInfo) -> Void) {
+        let updated = allMessages.map { message -> SMSMessage in
+            guard var info = message.mms, info.id == id else { return message }
+            change(&info)
+            var message = message
+            message.mms = info
+            return message
+        }
+        if setMessages(updated) { saveCache() }
+    }
+
+    /// One downloaded part's bytes, fetched in chunks and kept in the caches directory.
+    func mmsPart(_ id: UUID, index: Int) async throws -> Data {
+        let file = URL.cachesDirectory.appending(path: "MMS/\(id.uuidString)/\(index)")
+        if let cached = try? Data(contentsOf: file) { return cached }
+        var data = Data()
+        var total = 1
+        while data.count < total {
+            let chunk = try await client.getJSON("/api/mms/\(id.uuidString)/parts/\(index)/\(data.count)", retryOnUnauthorized: true)
+            guard let encoded = chunk["data"] as? String, let bytes = Data(base64Encoded: encoded),
+                  let size = chunk["totalBytes"] as? Int, bytes.count > 0 || data.count == size else {
+                throw AgentError.decodingError("Invalid MMS part chunk")
+            }
+            total = size
+            data.append(bytes)
+        }
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: file, options: .atomic)
+        return data
+    }
+
     func markAsRead(ids: [Int]) async {
         loadCached()
         let router = routerID

@@ -16,6 +16,11 @@ private func message(_ id: Int, tag: Int = 1, text: String = "Synthetic SMS 🐼
     var offline = false
     var malformed = false
     var requests = 0
+    var roaming = false
+    var downloads = 0
+    var partRequests = 0
+    let mmsID = UUID()
+    let picture = Data((0..<70_000).map { UInt8($0 % 251) })
     fileprivate var gate: Gate?
     func postJSON(_ path: String, body: [String: Any]) async throws -> [String: Any] {
         switch path {
@@ -33,11 +38,26 @@ private func message(_ id: Int, tag: Int = 1, text: String = "Synthetic SMS 🐼
             let ids = (body["id"] as! String).split(separator: ";").compactMap { Int($0) }
             messages.removeAll { ids.contains($0["id"] as! Int) }
             return [:]
+        case "/api/mms/\(mmsID.uuidString)/download":
+            if roaming, body["roamingConfirmed"] as? Bool != true { throw AgentError.serverError("roaming_confirmation_required") }
+            downloads += 1
+            return ["status": "downloading"]
         default: preconditionFailure("Unexpected SMS request")
         }
     }
     func getJSON(_ path: String, retryOnUnauthorized: Bool) async throws -> [String: Any] {
         if offline { throw URLError(.notConnectedToInternet) }
+        let mms = "/api/mms/\(mmsID.uuidString)"
+        if path == mms {
+            return ["id": mmsID.uuidString, "status": "downloaded", "size": 70_100, "parts": [
+                ["index": 0, "contentType": "text/plain", "size": 5, "text": "Hello"],
+                ["index": 1, "contentType": "image/jpeg", "size": picture.count]]]
+        }
+        if path.hasPrefix("\(mms)/parts/1/"), let offset = Int(path.split(separator: "/").last!) {
+            partRequests += 1
+            let chunk = picture[offset..<min(picture.count, offset + 49_152)]
+            return ["offset": offset, "totalBytes": picture.count, "data": Data(chunk).base64EncodedString()]
+        }
         return ["sms_nv_total": 500, "sms_nvused_total": messages.count, "sms_dev_unread_num": 2]
     }
 }
@@ -130,6 +150,35 @@ private func message(_ id: Int, tag: Int = 1, text: String = "Synthetic SMS 🐼
         identity.router = nil
         let unpaired = make(); await unpaired.refresh()
         precondition(unpaired.allMessages.map(\.id) == [9], "Local-only SMS must keep working before remote pairing")
-        print("SMS cache: immediate cold start, offline retention, ID reconciliation, freshness, notifications, read/delete persistence, stale requests and router isolation passed")
+
+        identity.router = originalRouter; inbox.loadCached()
+        var pending = message(10, text: "MMS message")
+        pending["mms"] = ["id": client.mmsID.uuidString, "status": "notified", "size": 70_100, "subject": "Bill",
+                           "expiresAt": Int(Date().timeIntervalSince1970) + 3600]
+        var lost = message(11, text: "MMS message")
+        lost["mms"] = ["status": "unavailable"]
+        client.messages = [lost, pending]
+        await inbox.refresh()
+        let mms = { inbox.allMessages.first { $0.id == 10 }?.mms }
+        precondition(mms()?.status == .notified && mms()?.subject == "Bill" && mms()?.isExpired == false)
+        precondition(inbox.allMessages.first { $0.id == 11 }?.mms?.status == .unavailable)
+        client.roaming = true
+        let unconfirmed = try await inbox.downloadMMS(client.mmsID, roamingConfirmed: false)
+        precondition(unconfirmed == .needsRoamingConfirmation && client.downloads == 0 && mms()?.status == .notified,
+                     "Abroad, nothing may be downloaded before the user confirms the roaming charge")
+        let confirmed = try await inbox.downloadMMS(client.mmsID, roamingConfirmed: true)
+        precondition(confirmed == .started && client.downloads == 1)
+        precondition(mms()?.status == .downloading)
+        let deadline = Date().addingTimeInterval(10)
+        while mms()?.status != .downloaded, Date() < deadline { try await Task.sleep(for: .milliseconds(100)) }
+        precondition(mms()?.parts?.first?.text == "Hello", "The finished download must replace the notification")
+        precondition(make().allMessages.first { $0.id == 10 }?.mms?.status == .downloaded, "A downloaded MMS must survive relaunch")
+        let part = URL.cachesDirectory.appending(path: "MMS/\(client.mmsID.uuidString)")
+        defer { try? FileManager.default.removeItem(at: part) }
+        let fetched = try await inbox.mmsPart(client.mmsID, index: 1)
+        precondition(fetched == client.picture && client.partRequests == 2, "A part larger than one chunk must be reassembled in order")
+        let cached = try await inbox.mmsPart(client.mmsID, index: 1)
+        precondition(cached == client.picture && client.partRequests == 2, "A fetched part must be read from the cache")
+        print("SMS cache: immediate cold start, offline retention, ID reconciliation, freshness, notifications, read/delete persistence, stale requests, router isolation and MMS download passed")
     }
 }

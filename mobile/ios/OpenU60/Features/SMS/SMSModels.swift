@@ -23,7 +23,44 @@ struct SMSMessage: Identifiable, Codable, Equatable, Sendable {
     let groupId: String
     let memStore: String
     var line: CellularLine? = nil
+    var mms: MMSInfo? = nil
     var lineLabel: String { line?.label ?? "Line unknown" }
+}
+
+// MARK: - MMS
+
+/// An MMS the router was notified of. The firmware keeps only a placeholder SMS; the agent
+/// captures the notification and downloads the message when asked.
+struct MMSInfo: Codable, Equatable, Sendable {
+    enum Status: String, Codable, Sendable {
+        case notified, downloading, downloaded, failed
+        /// Arrived before the agent captured notifications; there is nothing to download.
+        case unavailable
+    }
+    var id: UUID?
+    var from: String?
+    var subject: String?
+    var size: Int?
+    var expiresAt: Int?
+    var status: Status
+    var error: String?
+    var parts: [MMSPart]?
+
+    var isExpired: Bool { expiresAt.map { Date(timeIntervalSince1970: TimeInterval($0)) <= Date() } ?? false }
+
+    static func decode(_ value: Any?) throws -> MMSInfo? {
+        guard let value, !(value is NSNull) else { return nil }
+        return try JSONDecoder().decode(MMSInfo.self, from: JSONSerialization.data(withJSONObject: value))
+    }
+}
+
+struct MMSPart: Codable, Equatable, Sendable, Identifiable {
+    let index: Int
+    let contentType: String
+    let name: String?
+    let size: Int
+    let text: String?
+    var id: Int { index }
 }
 
 // MARK: - SMS Conversation
@@ -267,7 +304,8 @@ enum SMSParser {
                 tag: tag,
                 groupId: item["draft_group_id"] as? String ?? "",
                 memStore: item["mem_store"] as? String ?? "nv",
-                line: try CellularLine.decode(item["line"])
+                line: try CellularLine.decode(item["line"]),
+                mms: try MMSInfo.decode(item["mms"])
             )
         }
     }

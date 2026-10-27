@@ -9,10 +9,10 @@ use crate::handlers::AppState;
 use crate::ubus;
 
 const SMS_DB_PATH: &str = "/etc_rw/ztembb/ztesms/sms_db/sms.db";
-/// zte_topsw_wms stores this key instead of an incoming MMS notification and drops the
-/// notification itself, so the message cannot be fetched; the firmware screen translates it.
+/// zte_topsw_wms stores this key instead of an incoming MMS notification (the firmware screen
+/// translates it); the notification itself is captured by `crate::mms`.
 const MMS_PLACEHOLDER: &str = "multimedia_information";
-const MMS_TEXT: &str = "MMS message (the router can't download MMS)";
+const MMS_TEXT: &str = "MMS message";
 
 /// The text to show for a stored message body.
 pub(crate) fn message_text(content: String) -> String {
@@ -117,6 +117,7 @@ pub fn sms_list(state: &AppState, body: &[u8]) -> (u16, Value) {
                 restore_message_text(&mut data, &rows).map_err(str::to_string)?;
             }
             state.sms_history.decorate(state, &mut data)?;
+            state.mms.decorate(&mut data)?;
             Ok(data)
         });
     match result {
@@ -340,7 +341,7 @@ mod tests {
         let rows = format!("1\t{}\t{}\n2\t{}\t{}\n",hex("1068"),hex(&placeholder),hex("+31"),hex("multimedia_information here"));
         restore_message_text(&mut data,&rows).unwrap();
         assert_eq!(decode_database_text(&hex(data["messages"][0]["content"].as_str().unwrap())).unwrap(),
-            "MMS message (the router can't download MMS)");
+            "MMS message");
         assert_eq!(decode_database_text(&hex(data["messages"][1]["content"].as_str().unwrap())).unwrap(),
             "multimedia_information here");
     }

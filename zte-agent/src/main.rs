@@ -17,6 +17,7 @@ mod handlers;
 mod lan_test;
 mod live_activity;
 mod management;
+mod mms;
 mod modem_ext;
 mod network_ext;
 mod oos_policy;
@@ -131,6 +132,7 @@ fn main() {
     state.live_activity.start(Arc::clone(&state), apns_events);
     state.remote_calling.start(Arc::clone(&state), Arc::clone(&wake_recovery));
     state.sms_notifications.start(sms_notification_rx, wake_recovery, Arc::clone(&state));
+    state.mms.start();
     state.doh.auto_start();
     state.wifi_uplink.attach_connection(state.remote_calling.clone());
     state.wifi_uplink.start();

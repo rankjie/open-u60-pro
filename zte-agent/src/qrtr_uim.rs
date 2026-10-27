@@ -17,14 +17,14 @@ const AF_QIPCRTR: libc::c_int = 42;
 const SOCK_FLAGS: libc::c_int = libc::SOCK_DGRAM | libc::SOCK_CLOEXEC;
 #[cfg(not(target_os = "linux"))]
 const SOCK_FLAGS: libc::c_int = libc::SOCK_DGRAM;
-const QRTR_PORT_CTRL: u32 = 0xFFFF_FFFE;
+pub(crate) const QRTR_PORT_CTRL: u32 = 0xFFFF_FFFE;
 const QRTR_TYPE_NEW_SERVER: u32 = 4;
-const QRTR_TYPE_DEL_SERVER: u32 = 5;
+pub(crate) const QRTR_TYPE_DEL_SERVER: u32 = 5;
 const QRTR_TYPE_NEW_LOOKUP: u32 = 10;
 
 const QMI_SERVICE_UIM: u32 = 0x0B;
-const QMI_REQUEST: u8 = 0x00;
-const QMI_RESPONSE: u8 = 0x02;
+pub(crate) const QMI_REQUEST: u8 = 0x00;
+pub(crate) const QMI_RESPONSE: u8 = 0x02;
 const UIM_SEND_APDU: u16 = 0x003B;
 const UIM_LOGICAL_CHANNEL: u16 = 0x003F;
 const UIM_OPEN_LOGICAL_CHANNEL: u16 = 0x0042;
@@ -147,7 +147,7 @@ fn os_err(what: &str) -> String {
     format!("{what}: {}", io::Error::last_os_error())
 }
 
-fn send_to(fd: &OwnedFd, node: u32, port: u32, buf: &[u8]) -> Result<(), String> {
+pub(crate) fn send_to(fd: &OwnedFd, node: u32, port: u32, buf: &[u8]) -> Result<(), String> {
     let addr = SockaddrQrtr { sq_family: AF_QIPCRTR as libc::sa_family_t, sq_node: node, sq_port: port };
     // SAFETY: valid buffer and a sockaddr_qrtr of the declared size.
     let n = unsafe {
@@ -167,7 +167,7 @@ fn send_to(fd: &OwnedFd, node: u32, port: u32, buf: &[u8]) -> Result<(), String>
 }
 
 /// Waits until `deadline` for one datagram; returns its length and sender (node, port).
-fn recv_from(fd: &OwnedFd, buf: &mut [u8], deadline: Instant) -> Result<(usize, u32, u32), String> {
+pub(crate) fn recv_from(fd: &OwnedFd, buf: &mut [u8], deadline: Instant) -> Result<(usize, u32, u32), String> {
     let left = deadline.saturating_duration_since(Instant::now());
     let mut pfd = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
     let ms = left.as_millis().min(i32::MAX as u128) as libc::c_int;
@@ -199,50 +199,55 @@ fn recv_from(fd: &OwnedFd, buf: &mut [u8], deadline: Instant) -> Result<(usize, 
     Ok((n as usize, addr.sq_node, addr.sq_port))
 }
 
-fn le32(b: &[u8], i: usize) -> u32 {
+pub(crate) fn le32(b: &[u8], i: usize) -> u32 {
     u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
+}
+
+/// Opens a QRTR socket and finds `service` on `node`; returns the socket and the service's port.
+pub(crate) fn open_service(service: u32, node: u32, deadline: Instant) -> Result<(OwnedFd, u32), String> {
+    // SAFETY: plain socket call; the fd is owned immediately.
+    let raw = unsafe { libc::socket(AF_QIPCRTR, SOCK_FLAGS, 0) };
+    if raw < 0 {
+        return Err(os_err("QRTR socket"));
+    }
+    // SAFETY: `raw` is a fresh, valid descriptor.
+    let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+    // SAFETY: zeroed sockaddr_qrtr for getsockname to fill.
+    let mut local: SockaddrQrtr = unsafe { std::mem::zeroed() };
+    let mut alen = std::mem::size_of::<SockaddrQrtr>() as libc::socklen_t;
+    // SAFETY: valid address storage and length.
+    if unsafe { libc::getsockname(fd.as_raw_fd(), (&mut local as *mut SockaddrQrtr).cast(), &mut alen) } < 0 {
+        return Err(os_err("QRTR getsockname"));
+    }
+    let mut lookup = Vec::with_capacity(20);
+    for v in [QRTR_TYPE_NEW_LOOKUP, service, 0, 0, 0] {
+        lookup.extend(v.to_le_bytes());
+    }
+    send_to(&fd, local.sq_node, QRTR_PORT_CTRL, &lookup)?;
+    let mut buf = [0u8; 64];
+    let mut port = None;
+    loop {
+        let (n, _, from_port) = recv_from(&fd, &mut buf, deadline)?;
+        if from_port != QRTR_PORT_CTRL || n < 20 || le32(&buf, 0) != QRTR_TYPE_NEW_SERVER {
+            continue;
+        }
+        let (found, s_node, s_port) = (le32(&buf, 4), le32(&buf, 12), le32(&buf, 16));
+        if found == 0 && s_node == 0 && s_port == 0 {
+            break; // end of the current list
+        }
+        if found == service && s_node == node && port.is_none() {
+            port = Some(s_port);
+        }
+    }
+    let port = port.ok_or_else(|| format!("QRTR node {node} has no service {service}"))?;
+    Ok((fd, port))
 }
 
 impl UimClient {
     /// Finds the UIM service on `node` and prepares a client for SIM `slot` (1-based). Each request
     /// waits at most `timeout`, and nothing waits past `deadline`.
     pub fn connect(node: u32, slot: u8, timeout: Duration, deadline: Instant) -> Result<Self, String> {
-        // SAFETY: plain socket call; the fd is owned immediately.
-        let raw = unsafe { libc::socket(AF_QIPCRTR, SOCK_FLAGS, 0) };
-        if raw < 0 {
-            return Err(os_err("QRTR socket"));
-        }
-        // SAFETY: `raw` is a fresh, valid descriptor.
-        let fd = unsafe { OwnedFd::from_raw_fd(raw) };
-        // SAFETY: zeroed sockaddr_qrtr for getsockname to fill.
-        let mut local: SockaddrQrtr = unsafe { std::mem::zeroed() };
-        let mut alen = std::mem::size_of::<SockaddrQrtr>() as libc::socklen_t;
-        // SAFETY: valid address storage and length.
-        if unsafe { libc::getsockname(fd.as_raw_fd(), (&mut local as *mut SockaddrQrtr).cast(), &mut alen) } < 0 {
-            return Err(os_err("QRTR getsockname"));
-        }
-        let mut lookup = Vec::with_capacity(20);
-        for v in [QRTR_TYPE_NEW_LOOKUP, QMI_SERVICE_UIM, 0, 0, 0] {
-            lookup.extend(v.to_le_bytes());
-        }
-        send_to(&fd, local.sq_node, QRTR_PORT_CTRL, &lookup)?;
-        let lookup_deadline = (Instant::now() + timeout).min(deadline);
-        let mut buf = [0u8; 64];
-        let mut port = None;
-        loop {
-            let (n, _, from_port) = recv_from(&fd, &mut buf, lookup_deadline)?;
-            if from_port != QRTR_PORT_CTRL || n < 20 || le32(&buf, 0) != QRTR_TYPE_NEW_SERVER {
-                continue;
-            }
-            let (service, s_node, s_port) = (le32(&buf, 4), le32(&buf, 12), le32(&buf, 16));
-            if service == 0 && s_node == 0 && s_port == 0 {
-                break; // end of the current list
-            }
-            if service == QMI_SERVICE_UIM && s_node == node && port.is_none() {
-                port = Some(s_port);
-            }
-        }
-        let port = port.ok_or_else(|| format!("QRTR node {node} has no UIM service"))?;
+        let (fd, port) = open_service(QMI_SERVICE_UIM, node, (Instant::now() + timeout).min(deadline))?;
         Ok(UimClient { fd, node, port, slot, txn: 0, timeout, deadline, channel: None, channel_unknown: false })
     }
 

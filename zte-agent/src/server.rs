@@ -199,6 +199,7 @@ fn parse_query_usize(url: &str, key: &str) -> Option<usize> {
 
 pub fn route(method: &Method, path: &str, state: &AppState, body: &[u8]) -> (u16, Value) {
     if let Some(response)=state.remote_calling.recordings.route(method,path,body) {return response;}
+    if let Some(response) = crate::mms::route(&state.mms, method, path, body) { return response; }
     match (method, path) {
         (&Method::Get, "/api/remote-calling/status") => (200, state.remote_calling.status()),
         (&Method::Get, "/api/sms/notifications/status") => (200, state.sms_notifications.status()),
