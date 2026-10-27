@@ -37,7 +37,7 @@ zte_topsw_fota_result, zte_topsw_devui, zte_topsw_wlan
 ```
 zte_topsw_diag, zte_topsw_samba, zte_topsw_nfc, zte_topsw_get_brand,
 zte_topsw_jwxk_query, zte_topsw_tr069_sub, zte_mqtt_sdk_st,
-zte_topsw_dua, zte-topsw-tunnel, zte_smart_manage, scp_agent
+prestartdua (zte_topsw_dua), zte-topsw-tunnel, zte_smart_manage, scp_agent
 ```
 
 ### How to properly disable a daemon.conf daemon:

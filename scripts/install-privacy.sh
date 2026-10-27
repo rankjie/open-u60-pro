@@ -3,9 +3,13 @@
 # safe to run again. See docs/privacy.md for what each item does and how to undo it.
 set -eu
 
-# Phone-home daemons. None may be a zte_topsw_daemon sync daemon: disabling one of those
+# Phone-home daemons, then unused vendor services (diagnostics, firmware-update agent, VPN
+# tunnels, NFC, Samba). None may be a zte_topsw_daemon sync daemon: disabling one of those
 # stalls boot (see CLAUDE.md), so the script refuses instead.
-DAEMONS='zte_smart_manage zte_topsw_get_brand scp_agent zte_topsw_tr069_sub'
+DAEMONS='zte_smart_manage zte_topsw_get_brand scp_agent zte_topsw_tr069_sub
+zte_topsw_diag prestartdua zte-topsw-tunnel zte_topsw_nfc zte_topsw_samba'
+# prestartdua starts these in the background, outside procd, so stopping it leaves them running.
+LEFTOVERS='zte_topsw_dua ztedua_clitest'
 HOSTS='rot-dispatch-eu.ztesmarthome.com rot-dispatch-link.ztehome.com.cn rot-dispatch-fmc-test2.zx.zte.com.cn api-data.nubia.com api-data-test.nubia.com'
 SYNC=/etc/config/zte_topsw_daemon.conf
 BEGIN='# openu60-privacy begin'
@@ -20,6 +24,9 @@ for name in $DAEMONS; do
   test -x "/etc/init.d/$name" || { echo "MISSING: /etc/init.d/$name" >&2; exit 1; }
   "/etc/init.d/$name" stop >/dev/null 2>&1 || true
   "/etc/init.d/$name" disable
+  if pidof "$name" >/dev/null; then kill $(pidof "$name"); fi
+done
+for name in $LEFTOVERS; do
   if pidof "$name" >/dev/null; then kill $(pidof "$name"); fi
 done
 
@@ -48,8 +55,21 @@ done
 put_block /etc/firewall.user "$rules"
 sh -c "$rules"
 
+# Kernel hook that reads the User-Agent of LAN clients' plain HTTP and hands it, with the
+# client's MAC, to zte_router for zte_topsw_get_brand. zte_genl_kernel stays: zte_http_redirect
+# needs it. The ROM copy of the init script comes back by deleting the overlay copy.
+genl=/etc/init.d/zte_genl_user
+if grep -Eq '^[[:space:]]*insmod /lib/modules/zte_client_useragent\.ko' "$genl"; then
+  sed -i 's|^\([[:space:]]*\)\(insmod /lib/modules/zte_client_useragent\.ko\)|\1# openu60-privacy: \2|' "$genl"
+fi
+if lsmod | grep -q '^zte_client_useragent '; then rmmod zte_client_useragent; fi
+uci set zwrt_router.other.get_client_brand=0
+uci commit zwrt_router
+
 killall -HUP dnsmasq 2>/dev/null || true
-# zte_smart_manage's per-device app usage history (deep packet inspection results).
-rm -f /ai_data/config/smart_manage_record.db /tmp/smart_manage_record.db
+# zte_smart_manage's data: per-device app usage history (deep packet inspection results), its
+# cloud-updated app signature library and app catalog, and its settings.
+rm -f /ai_data/config/smart_manage_record.db /tmp/smart_manage_record.db \
+  /ai_app/xDpi_SigLibSoft.bin /ai_data/config/appInfo.json /ai_data/config/smart_manage_config.db
 sync
 echo PRIVACY_INSTALLED
