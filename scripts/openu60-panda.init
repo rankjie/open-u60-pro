@@ -1,0 +1,17 @@
+#!/bin/sh /etc/rc.common
+START=98
+USE_PROCD=1
+
+start_service() {
+    local root=/data/openu60-panda/app
+    test -x "$root/usr/bin/ucode" || return 1
+    umask 077
+    mkdir -p /data/openu60-panda/state /tmp/openu60-panda
+    chmod 700 /data/openu60-panda /data/openu60-panda/state /tmp/openu60-panda
+    procd_open_instance
+    procd_set_param command "$root/usr/bin/ucode" -L "$root/usr/share/ucode" "$root/usr/share/pandafan/pandafand.uc"
+    procd_set_param env "PANDAFAN_ROOT=$root" "PATH=$root/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+    procd_set_param respawn 3600 5 5
+    procd_set_param term_timeout 20
+    procd_close_instance
+}

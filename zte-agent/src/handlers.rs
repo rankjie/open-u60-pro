@@ -12,6 +12,7 @@ use crate::system::{self, CpuTracker, ProcessTracker, SpeedTracker};
 use crate::ubus;
 
 pub struct AppState {
+    pub panda: Arc<crate::panda::PandaRouter>,
     pub powerbank_reserve: Arc<crate::powerbank_reserve::PowerbankReserve>,
     pub sim_phone_numbers: crate::sim::SimPhoneNumbers,
     pub sms_history: Arc<crate::sms_history::SMSHistory>,
@@ -34,6 +35,7 @@ pub struct AppState {
     pub charge_limit: Arc<ChargeLimitEnforcer>,
     pub sms_forward: Arc<SmsForwarder>,
     pub tailscale: Arc<crate::tailscale::TailscaleManager>,
+    pub traffic_usage: crate::traffic_usage::TrafficUsage,
     /// Single-flight TTL cache in front of the `ubus` CLI (see cache.rs).
     pub cache: Arc<UbusCache>,
     pub oos_policy: Arc<crate::oos_policy::OosPolicy>,
@@ -50,6 +52,7 @@ pub struct AppState {
 impl AppState {
     pub fn new() -> Self {
         Self {
+            panda: Arc::new(crate::panda::PandaRouter::new()),
             powerbank_reserve: Arc::new(crate::powerbank_reserve::PowerbankReserve::new()),
             sim_phone_numbers: crate::sim::SimPhoneNumbers::new(),
             sms_history: Arc::new(crate::sms_history::SMSHistory::new()),
@@ -72,6 +75,7 @@ impl AppState {
             charge_limit: Arc::new(ChargeLimitEnforcer::new()),
             sms_forward: Arc::new(SmsForwarder::new()),
             tailscale: Arc::new(crate::tailscale::TailscaleManager::new()),
+            traffic_usage: crate::traffic_usage::TrafficUsage::new(),
             cache: Arc::new(UbusCache::new()),
             oos_policy: Arc::new(crate::oos_policy::OosPolicy::new()),
             conn_watchdog: Arc::new(crate::conn_watchdog::ConnWatchdog::new()),

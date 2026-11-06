@@ -7,12 +7,14 @@
 #include <string.h>
 #include <time.h>
 
-enum {CALLS=6,HELP=7,EVENT_BUBBLE=1u<<14,GESTURE_BUBBLE=1u<<15};
-enum action {OPEN_CALLS,OPEN_HELP,BACK_CALLS,UPGRADE,FACTORY_HELP,PREVIOUS_CALLS,NEXT_CALLS};
+enum {CALLS=6,HELP=7,PANDA=8,EVENT_BUBBLE=1u<<14,GESTURE_BUBBLE=1u<<15};
+enum action {OPEN_CALLS,OPEN_HELP,BACK_CALLS,UPGRADE,FACTORY_HELP,PREVIOUS_CALLS,NEXT_CALLS,OPEN_PANDA,BACK_PANDA,PANDA_TOGGLE,PANDA_PREVIOUS,PANDA_NEXT,PANDA_LINE_0,PANDA_LINE_1,PANDA_LINE_2,PANDA_LINE_3};
 static native_obj *history,*help,*banner,*banner_title,*banner_number,*empty;
 static native_obj *titles[5],*details[5],*rows[5],*previous,*next;
 static native_obj *grid_owner,*upgrade_source,*help_source,*call_tile,*help_tile;
 static int needs_rebuild,offset;
+static native_obj *panda_page,*panda_state,*panda_connect,*panda_hint,*panda_rows[4],*panda_previous,*panda_next;
+static int panda_offset;
 static native_obj *child(native_obj *object,unsigned index) {
     if(!object)return NULL;void *attributes;uint32_t count;native_obj **children,*result;
     memcpy(&attributes,(char*)object+0x10,8);if(!attributes)return NULL;
@@ -36,6 +38,7 @@ static void deleted(native_event *event) {
     if(target==history){history=NULL;needs_rebuild=1;}
     if(target==help){help=NULL;needs_rebuild=1;}
     if(target==banner){banner=NULL;needs_rebuild=1;}
+    if(target==panda_page){panda_page=NULL;needs_rebuild=1;}
 }
 static void clicked(native_event *event) {
     enum action action=(enum action)(uintptr_t)native_lvgl.event_user_data(event);
@@ -43,6 +46,20 @@ static void clicked(native_event *event) {
     if(action==OPEN_CALLS){ui.page=CALLS;offset=0;}
     else if(action==OPEN_HELP)ui.page=HELP;
     else if(action==BACK_CALLS)ui.page=0;
+    else if(action==OPEN_PANDA){ui.page=PANDA;panda_offset=0;}
+    else if(action==BACK_PANDA)ui.page=HELP;
+    else if(action==PANDA_PREVIOUS&&panda_offset>=4)panda_offset-=4;
+    else if(action==PANDA_NEXT&&panda_offset+4<ui.panda_count)panda_offset+=4;
+    else if(ui.page==PANDA&&ui.panda_valid&&ui.panda_logged_in&&!ui.panda_busy&&!ui_busy()) {
+        struct json_object *body=NULL;
+        if(action==PANDA_TOGGLE) {
+            body=j_new();j_add(body,"action",j_text(ui.panda_connected?"disconnect":"connect"));
+        } else if(action>=PANDA_LINE_0&&action<=PANDA_LINE_3) {
+            int index=panda_offset+action-PANDA_LINE_0;
+            if(index<ui.panda_count){body=j_new();j_add(body,"action",j_text("select"));j_add(body,"id",j_text(ui.panda_lines[index].id));}
+        }
+        if(body)ui_command("panda-action",body);
+    }
     else if(action==PREVIOUS_CALLS&&offset>=5)offset-=5;
     else if(action==NEXT_CALLS&&offset+5<ui.call_count)offset+=5;
     else if(action==UPGRADE||action==FACTORY_HELP)ui.page=0;
@@ -72,7 +89,17 @@ static native_obj *page(native_obj *top,const char *title) {
 }
 static int create(native_obj *top) {
     history=page(top,"通话记录");help=page(top,"帮助");banner=native_lvgl.object_create(top);
-    if(!history||!help||!banner)return -1;
+    panda_page=page(top,"PandaFan");
+    if(!history||!help||!banner||!panda_page)return -1;
+    native_obj *panda_back=child(panda_page,0);
+    if(!native_lvgl.add_event(panda_back,clicked,NATIVE_EVENT_CLICKED,(void*)(uintptr_t)BACK_PANDA))return -1;
+    panda_state=label(panda_page,18,58,284,28,"正在读取…",NATIVE_MENU_FONT_20,1);
+    panda_connect=button(panda_page,18,94,284,48,"连接",PANDA_TOGGLE);
+    panda_hint=label(panda_page,18,374,284,24,"",NATIVE_MENU_FONT_16,1);
+    for(int i=0;i<4;i++){panda_rows[i]=button(panda_page,18,154+i*54,284,50,"",(enum action)(PANDA_LINE_0+i));if(!panda_rows[i])return -1;}
+    panda_previous=button(panda_page,18,400,136,44,"上一页",PANDA_PREVIOUS);
+    panda_next=button(panda_page,166,400,136,44,"下一页",PANDA_NEXT);
+    if(!panda_state||!panda_connect||!panda_hint||!panda_previous||!panda_next)return -1;
     native_lvgl.set_position(banner,18,56);native_lvgl.set_size(banner,284,64);native_surface(banner,0x181818,16);
     native_lvgl.clear_flag(banner,2);native_lvgl.add_event(banner,deleted,NATIVE_EVENT_DELETE,NULL);
     banner_title=label(banner,10,6,264,24,"",NATIVE_MENU_FONT_20,1);
@@ -87,7 +114,7 @@ static int create(native_obj *top) {
     empty=label(history,18,160,284,100,"暂无通话记录",NATIVE_MENU_FONT_20,1);
     previous=button(history,18,400,136,44,"上一页",PREVIOUS_CALLS);next=button(history,166,400,136,44,"下一页",NEXT_CALLS);
     if(!banner_title||!banner_number||!empty||!previous||!next||!button(help,18,64,284,52,"使用帮助",FACTORY_HELP)||
-       !button(help,18,124,284,52,"固件升级",UPGRADE))return -1;
+       !button(help,18,124,284,52,"固件升级",UPGRADE)||!button(help,18,184,284,52,"PandaFan",OPEN_PANDA))return -1;
     native_visible(banner,0);needs_rebuild=0;return 0;
 }
 static native_obj *tile(native_obj *source,const char *title,enum action action,int phone) {
@@ -136,8 +163,8 @@ static const char *state(const struct ui_call *call) {
 }
 int native_calls_refresh(native_display *display,int unlocked) {
     if(needs_rebuild) {
-        if(history)native_lvgl.object_delete(history);if(help)native_lvgl.object_delete(help);if(banner)native_lvgl.object_delete(banner);
-        pthread_mutex_lock(&ui.mutex);if(ui.page==CALLS||ui.page==HELP)ui.page=0;pthread_mutex_unlock(&ui.mutex);
+        if(history)native_lvgl.object_delete(history);if(help)native_lvgl.object_delete(help);if(banner)native_lvgl.object_delete(banner);if(panda_page)native_lvgl.object_delete(panda_page);
+        pthread_mutex_lock(&ui.mutex);if(ui.page==CALLS||ui.page==HELP||ui.page==PANDA)ui.page=0;pthread_mutex_unlock(&ui.mutex);
     }
     if(!history) {
         native_obj *top;memcpy(&top,(char*)display+0x38,sizeof top);if(!top||create(top))return -1;
@@ -145,7 +172,25 @@ int native_calls_refresh(native_display *display,int unlocked) {
     int result=unlocked&&native_current_form()==0?bind_tiles(display):0;
     pthread_mutex_lock(&ui.mutex);
     native_visible(history,unlocked&&ui.page==CALLS);native_visible(help,unlocked&&ui.page==HELP);
-    if(!unlocked&&(ui.page==CALLS||ui.page==HELP))ui.page=0;
+    native_visible(panda_page,unlocked&&ui.page==PANDA);
+    if(!unlocked&&(ui.page==CALLS||ui.page==HELP||ui.page==PANDA))ui.page=0;
+    if(unlocked&&ui.page==PANDA) {
+        const char *state=!ui.panda_valid?"服务不可用":!ui.panda_logged_in?"请在 App 登录 PandaFan":ui.panda_busy||!strcmp(ui.panda_phase,"connecting")?"正在连接…":ui.panda_connected?"已连接":"未连接";
+        native_label_text(panda_state,state);native_label_text(child(panda_connect,0),ui.panda_connected?"断开连接":"连接");
+        native_label_text(panda_hint,*ui.panda_error?ui.panda_error:!ui.panda_count&&ui.panda_logged_in?"请在 App 选择服务":"");
+        if(panda_offset>=ui.panda_count)panda_offset=0;
+        int enabled=ui.panda_valid&&ui.panda_logged_in&&!ui.panda_busy&&strcmp(ui.panda_phase,"connecting")&&!ui_busy();
+        if(enabled&&ui.panda_count)native_lvgl.add_flag(panda_connect,2);else native_lvgl.clear_flag(panda_connect,2);
+        native_surface(panda_connect,enabled?UI_BLUE:0x181818,16);
+        for(int i=0;i<4;i++) {
+            int at=panda_offset+i;native_visible(panda_rows[i],ui.panda_valid&&at<ui.panda_count);
+            if(at>=ui.panda_count)continue;
+            int selected=!strcmp(ui.panda_lines[at].id,ui.panda_selected);
+            native_label_text(child(panda_rows[i],0),ui.panda_lines[at].name);native_surface(panda_rows[i],selected?UI_BLUE:0x181818,16);
+            if(enabled)native_lvgl.add_flag(panda_rows[i],2);else native_lvgl.clear_flag(panda_rows[i],2);
+        }
+        native_visible(panda_previous,panda_offset>=4);native_visible(panda_next,panda_offset+4<ui.panda_count);
+    }
     const struct ui_call *active=NULL;
     if(ui.calls_valid)for(int i=0;i<ui.call_count;i++)if(strcmp(ui.calls[i].state,"ended")){active=&ui.calls[i];break;}
     native_obj *screen=native_active_screen(display),*modal=child(screen,3),*lock=child(screen,2);

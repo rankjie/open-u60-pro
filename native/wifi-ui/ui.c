@@ -294,17 +294,37 @@ static int hotspot_status(int band,char *response,size_t capacity) {
  done:
     close(fd);return result;
 }
+void ui_panda(struct json_object *response) {
+    struct json_object *data=response?j_get(response,"data"):NULL;
+    ui.panda_valid=0;ui.panda_count=0;
+    if(!response||!j_bool(j_get(response,"ok"))||!data||!j_get(data,"loggedIn")||!j_get(data,"connected")||!j_get(data,"lines")) {
+        copy(ui.panda_error,sizeof ui.panda_error,response?text(response,"error"):"PandaFan service is unavailable");return;
+    }
+    struct json_object *lines=j_get(data,"lines");
+    if(j_length(lines)>128){copy(ui.panda_error,sizeof ui.panda_error,"Too many PandaFan lines");return;}
+    ui.panda_logged_in=j_bool(j_get(data,"loggedIn"));ui.panda_connected=j_bool(j_get(data,"connected"));ui.panda_busy=j_bool(j_get(data,"busy"));
+    copy(ui.panda_phase,sizeof ui.panda_phase,text(data,"phase"));copy(ui.panda_selected,sizeof ui.panda_selected,text(data,"selected"));
+    copy(ui.panda_error,sizeof ui.panda_error,text(data,"error"));
+    for(size_t i=0;i<j_length(lines);i++) {
+        struct json_object *line=j_at(lines,i);const char *id=text(line,"id"),*name=text(line,"name");
+        if(!*id||!*name||strlen(id)>=sizeof ui.panda_lines[0].id||strlen(name)>=sizeof ui.panda_lines[0].name) {
+            ui.panda_count=0;copy(ui.panda_error,sizeof ui.panda_error,"Invalid PandaFan line");return;
+        }
+        copy(ui.panda_lines[i].id,sizeof ui.panda_lines[i].id,id);copy(ui.panda_lines[i].name,sizeof ui.panda_lines[i].name,name);ui.panda_count++;
+    }
+    ui.panda_valid=1;
+}
 void *ui_worker(void *unused) {
     (void)unused;uint64_t last_rx=0,last_tx=0;int last_band=0,last_valid=0;struct timespec previous={0};
     for(;;) {
         char command[8192]={0};pthread_mutex_lock(&ui.mutex);copy(command,sizeof command,ui.command);ui_clear(ui.command,sizeof ui.command);pthread_mutex_unlock(&ui.mutex);
-        int had_command=*command!=0;
+        int had_command=*command!=0, panda_command=strstr(command,"panda-action")!=NULL;
         if(had_command) {
             struct json_object *reply=rpc(command);ui_clear(command,sizeof command);
             pthread_mutex_lock(&ui.mutex);
-            if(!reply) {ui.scan_pending_band=0;copy(ui.error,sizeof ui.error,"Local Wi-Fi service is unavailable.");}
+            if(!reply) {ui.scan_pending_band=0;if(panda_command)copy(ui.panda_error,sizeof ui.panda_error,"PandaFan service is unavailable");else copy(ui.error,sizeof ui.error,"Local Wi-Fi service is unavailable.");}
             else {
-                if(!j_bool(j_get(reply,"ok"))) {ui.scan_pending_band=0;copy(ui.error,sizeof ui.error,text(reply,"error"));}
+                if(!j_bool(j_get(reply,"ok"))) {ui.scan_pending_band=0;if(panda_command)copy(ui.panda_error,sizeof ui.panda_error,text(reply,"error"));else copy(ui.error,sizeof ui.error,text(reply,"error"));}
                 j_put(reply);
             }
             pthread_mutex_unlock(&ui.mutex);
@@ -313,11 +333,16 @@ void *ui_worker(void *unused) {
         pthread_mutex_lock(&ui.mutex);
         if(had_command) ui.in_flight=0;
         if(reply) ui_status(reply); else {ui.online=ui.connected=ui.busy=0;copy(ui.error,sizeof ui.error,"Local Wi-Fi service is unavailable.");}
-        int connection_page=ui.page==4;
+        int connection_page=ui.page==4, panda_page=ui.page==8;
         struct json_object *c=config();int band=c&&!strcmp(text(c,"band"),"2g")?2:5;
         int repeater=c&&!strcmp(text(c,"mode"),"repeater")&&
             (!strcmp(text(c,"band"),"2g")||!strcmp(text(c,"band"),"5g"));
         int connected=ui.connected;pthread_mutex_unlock(&ui.mutex);
+        if(panda_page) {
+            struct json_object *panda=rpc("{\"action\":\"panda-status\"}");
+            pthread_mutex_lock(&ui.mutex);ui_panda(panda);pthread_mutex_unlock(&ui.mutex);
+            if(panda)j_put(panda);
+        }
         if(connection_page) {
             struct json_object *connection=rpc("{\"action\":\"connection\"}");
             pthread_mutex_lock(&ui.mutex);

@@ -84,6 +84,9 @@ impl Request {
     fn read_only(&self) -> bool {
         self.method == "GET"
             || (self.method == "POST" && (self.path == "/api/sms/list" || self.path == "/api/batch"))
+            || (self.method == "POST" && self.path == "/api/panda/rpc"
+                && base64::engine::general_purpose::STANDARD.decode(&self.body)
+                    .is_ok_and(|body| crate::panda::read_only_rpc(&body)))
     }
     fn fingerprint(&self) -> String {
         let mut hash = Sha256::new();

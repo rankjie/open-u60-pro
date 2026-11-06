@@ -15,6 +15,15 @@ its minute interval. Baseline SMS notifications reached the server 34 and 59
 seconds after their message timestamps; APNs accepted them within one second of
 server receipt.
 
+The firmware stores a long SMS as one `sms` row as soon as its first segment
+arrives, in any order. `Cc_Total` holds the segment count and `Cc_Num` the stored
+segments; `Content` grows as segments arrive. The App collector holds an
+incomplete row for up to two minutes and rechecks it every 5 seconds. A complete
+row is notified once with the whole text. If a segment is still missing after the
+wait, the stored part is notified, and the whole text follows when it completes.
+A complete row keeps the snapshot key earlier agents recorded, so upgrading does
+not notify stored messages again.
+
 `tools/patch_wms_sms_events.py` prepares the firmware-specific correction. After
 the normal stored-message flags are updated, it enqueues the existing native
 received command, then resumes the original modem-storage cleanup. It uses the

@@ -70,6 +70,7 @@ final class AppModel {
 
 @Observable @MainActor
 final class RouterSession {
+    let panda = PandaWebSession()
     let id = UUID()
     let dashboard: DashboardViewModel
     let messages: SMSViewModel
@@ -97,6 +98,7 @@ final class RouterSession {
     }
 
     func stop() {
+        panda.stop()
         dashboard.stopPolling()
         usb.stopPolling()
     }

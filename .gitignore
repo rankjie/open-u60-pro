@@ -55,3 +55,6 @@ node_modules/
 
 /vendor/webrtc-ice/target/
 /vendor/webrtc-ice/Cargo.lock
+
+# Generated from the pinned RouterPanda web build by scripts/panda/stage.py.
+/mobile/ios/OpenU60/Resources/RouterPanda/

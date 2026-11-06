@@ -53,6 +53,16 @@ final class AgentClient {
 
     // MARK: - Typed REST methods
 
+    func pandaRPC(_ request: Data) async throws -> Data {
+        try await send(method: "POST", path: "/api/panda/rpc", body: request) { data in
+            let envelope = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            guard envelope?["ok"] as? Bool == true, let reply = envelope?["data"] as? [String: Any] else {
+                throw AgentError.decodingError("Invalid PandaFan reply")
+            }
+            return try JSONSerialization.data(withJSONObject: reply)
+        }
+    }
+
     func get<T: Decodable>(_ path: String) async throws -> T {
         try await send(method: "GET", path: path, body: nil) { try AgentClient.decodeEnvelope($0) }
     }

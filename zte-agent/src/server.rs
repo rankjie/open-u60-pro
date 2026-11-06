@@ -157,15 +157,15 @@ fn handle_request(mut request: Request, state: &AppState) {
         _ => {}
     }
 
-    if (path.starts_with("/api/live-activity") || path.starts_with("/api/remote-calling") || path.starts_with("/api/calling") || path.starts_with("/api/wifi/uplink") || path == "/api/management") && !state.auth.has_password() {
+    if (path.starts_with("/api/live-activity") || path.starts_with("/api/remote-calling") || path.starts_with("/api/calling") || path.starts_with("/api/wifi/uplink") || path.starts_with("/api/panda/") || path == "/api/management") && !state.auth.has_password() {
         respond(request, 403, json!({"ok": false, "error": "agent password required"}));
         return;
     }
 
     // Read body
     let mut body = Vec::new();
-    if path.starts_with("/api/live-activity") || path.starts_with("/api/remote-calling") || path.starts_with("/api/calling") || path.starts_with("/api/wifi/uplink") || path == "/api/management" {
-        let limit = if path == "/api/management" { 98304 } else if path.starts_with("/api/live-activity") { 4096 } else { 8192 };
+    if path.starts_with("/api/live-activity") || path.starts_with("/api/remote-calling") || path.starts_with("/api/calling") || path.starts_with("/api/wifi/uplink") || path.starts_with("/api/panda/") || path == "/api/management" {
+        let limit = if path == "/api/management" { 98304 } else if path.starts_with("/api/panda/") { 65536 } else if path.starts_with("/api/live-activity") { 4096 } else { 8192 };
         if std::io::Read::read_to_end(&mut request.as_reader().take((limit + 1) as u64), &mut body).is_err() {
             respond(request, 400, json!({"ok":false,"error":"incomplete_request_body"}));
             return;
@@ -198,6 +198,14 @@ fn parse_query_usize(url: &str, key: &str) -> Option<usize> {
 }
 
 pub fn route(method: &Method, path: &str, state: &AppState, body: &[u8]) -> (u16, Value) {
+    if path.starts_with("/api/panda/") {
+        return match (method, path) {
+            (&Method::Post, "/api/panda/rpc") => state.panda.rpc(body),
+            (&Method::Get, "/api/panda/status") => state.panda.native_status(),
+            (&Method::Post, "/api/panda/action") => state.panda.native_action(body),
+            _ => (404, json!({"ok":false,"error":"not_found"})),
+        };
+    }
     if let Some(response)=state.remote_calling.recordings.route(method,path,body) {return response;}
     if let Some(response) = crate::mms::route(&state.mms, method, path, body) { return response; }
     match (method, path) {
@@ -227,6 +235,8 @@ pub fn route(method: &Method, path: &str, state: &AppState, body: &[u8]) -> (u16
         (&Method::Get, "/api/network/clients") => network_ext::network_clients(state),
         (&Method::Get, "/api/network/speeds") => network_ext::network_speeds(state),
         (&Method::Get, "/api/network/rmnet") => network_ext::network_rmnet(state),
+        (&Method::Get, "/api/network/usage") => state.traffic_usage.status(),
+        (&Method::Post, "/api/network/usage/reset") => state.traffic_usage.reset(),
         // Device (ubus)
         (&Method::Get, "/api/device/battery-info") => network_ext::network_battery_ubus(state),
         (&Method::Get, "/api/device/thermal") => device_ext::device_thermal(state),

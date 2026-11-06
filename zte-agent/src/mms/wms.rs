@@ -15,6 +15,7 @@ const WMS_EVENT_REPORT: u16 = 0x0001;
 const WMS_RAW_READ: u16 = 0x0022;
 const MESSAGE_MODE_GW: u8 = 1;
 const FORMAT_GW_PP: u8 = 6;
+const IDLE_WAIT: Duration = if cfg!(test) { Duration::from_millis(20) } else { Duration::from_secs(3600) };
 
 type Tlvs = Vec<(u8, Vec<u8>)>;
 
@@ -81,9 +82,10 @@ impl Wms {
     /// One datagram. With `expect`, returns the matching response and queues indications;
     /// without, returns the next event report.
     fn receive(&mut self, expect: Option<(u16, Instant)>) -> Result<Option<Tlvs>, String> {
-        let deadline = expect.map(|(_, d)| d).unwrap_or_else(|| Instant::now() + Duration::from_secs(3600));
         let mut buf = vec![0u8; 65536];
         loop {
+            // Waiting for an indication has no deadline; a fixed one would expire and spin.
+            let deadline = expect.map(|(_, d)| d).unwrap_or_else(|| Instant::now() + IDLE_WAIT);
             let (n, node, port) = match recv_from(&self.fd, &mut buf, deadline) {
                 Err(e) if expect.is_none() && e.contains("did not answer") => continue,
                 other => other?,
@@ -114,5 +116,52 @@ impl Wms {
                 _ => {}
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::FromRawFd;
+
+    const CHILD: &str = "OPENU60_WMS_IDLE_CHILD";
+
+    /// Runs in a separate process so the parent can read its CPU time.
+    #[test]
+    #[ignore]
+    fn idle_wait_child() {
+        if std::env::var_os(CHILD).is_none() {
+            return;
+        }
+        let mut fds = [0; 2];
+        // SAFETY: valid array for the two descriptors.
+        assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_DGRAM, 0, fds.as_mut_ptr()) }, 0);
+        // SAFETY: both descriptors were just created and are owned here.
+        let (fd, peer) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+        let mut wms = Wms { fd, port: 1, txn: 0, pending: VecDeque::new() };
+        let _ = wms.receive(None);
+        drop(peer);
+    }
+
+    #[test]
+    fn waiting_for_messages_stays_idle_past_the_idle_wait() {
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "mms::wms::tests::idle_wait_child", "--ignored", "--nocapture"])
+            .env(CHILD, "1")
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(IDLE_WAIT * 50);
+        let pid = child.id() as libc::pid_t;
+        // SAFETY: the child is ours and not yet reaped; rusage is plain data.
+        let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+            assert_eq!(libc::wait4(pid, std::ptr::null_mut(), 0, &mut usage), pid);
+        }
+        let cpu = |t: libc::timeval| Duration::from_micros(t.tv_sec as u64 * 1_000_000 + t.tv_usec as u64);
+        let used = cpu(usage.ru_utime) + cpu(usage.ru_stime);
+        // Process start-up takes some CPU; a spinning wait takes far more over 50 waits.
+        assert!(used < IDLE_WAIT * 5, "idle wait used {used:?} of CPU");
     }
 }

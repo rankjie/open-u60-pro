@@ -53,21 +53,12 @@ struct RemoteCallingView: View {
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                HStack(spacing: 8) {
-                    connectionButton
-                    NavigationLink(value: CallDestination.history) {
-                        Label("History", systemImage: "clock")
-                            .labelStyle(.titleAndIcon)
-                            .font(.caption.weight(.medium))
-                            .padding(.horizontal, 12).padding(.vertical, 7)
-                            .glassSurface(Capsule(), interactive: true)
-                            .frame(minHeight: 44)
-                            .fixedSize(horizontal: true, vertical: false)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("calling-history")
+            ToolbarItem(placement: .principal) { connectionButton }
+            ToolbarItem(placement: .topBarTrailing) {
+                NavigationLink(value: CallDestination.history) {
+                    Label("History", systemImage: "clock")
                 }
+                .accessibilityIdentifier("calling-history")
             }
         }
         .sheet(isPresented: $showConnection) {

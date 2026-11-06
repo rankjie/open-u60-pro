@@ -67,12 +67,12 @@ A lightweight Rust HTTP server that runs directly on the router (port 9090, LAN-
 cargo build --release --target aarch64-unknown-linux-musl -p zte-agent
 ```
 
-**156 endpoints across 17 categories:**
+**158 endpoints across 17 categories:**
 
 | Category | # | Capabilities |
 |---|---|---|
 | Device | 14 | System info, battery, CPU, memory, thermal, charger, charge control, reboot, factory reset, power save |
-| Network | 9 | Signal strength (RSRP/SINR/RSRQ), speed, traffic stats, WAN/LAN status, rmnet, connected clients |
+| Network | 11 | Signal strength (RSRP/SINR/RSRQ), speed, traffic stats, WAN/LAN status, rmnet, connected clients, [data usage per device and process](docs/traffic-usage.md) |
 | Modem | 12 | Airplane mode, mobile data toggle, network mode (2G-5G), operator scan, manual registration |
 | SMS | 5 | List, send, delete, mark read, storage capacity |
 | SIM | 7 | SIM info, IMEI, PIN management, PUK unlock |

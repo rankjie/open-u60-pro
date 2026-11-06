@@ -113,7 +113,7 @@ private struct RelayPathsSection: View {
                 row(id: option.id, title: option.label,
                     detail: option.id == RelayPaths.direct ? "HTTPS" : "QUIC door",
                     latency: option.reachable == true ? option.latency : nil, unreachable: option.reachable == false,
-                    measuring: option.reachable == nil)
+                    failure: option.failure, measuring: option.reachable == nil)
             }
             if let error { Text(error).foregroundStyle(.red) }
         } header: {
@@ -129,7 +129,7 @@ private struct RelayPathsSection: View {
     }
 
     private func row(id: String?, title: String, detail: String, latency: TimeInterval?, unreachable: Bool = false,
-                     measuring: Bool = false) -> some View {
+                     failure: String? = nil, measuring: Bool = false) -> some View {
         Button {
             do { try manager.choosePath(id); error = nil } catch { self.error = error.localizedDescription }
         } label: {
@@ -137,6 +137,9 @@ private struct RelayPathsSection: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).foregroundStyle(.primary)
                     Text(detail).font(.caption).foregroundStyle(.secondary)
+                    if unreachable, let failure {
+                        Text(failure).font(.caption).foregroundStyle(.red)
+                    }
                 }
                 Spacer(minLength: 8)
                 if measuring {

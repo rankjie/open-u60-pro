@@ -1,0 +1,199 @@
+/* OpenU60's embedded presentation; RouterPanda owns the components and state. */
+:root[data-openu60-embedded],
+html[data-openu60-embedded] .app-container {
+  --background: 240 24% 96%;
+  --foreground: 240 6% 10%;
+  --card: 0 0% 100%;
+  --card-foreground: 240 6% 10%;
+  --popover: 0 0% 100%;
+  --popover-foreground: 240 6% 10%;
+  --primary: 211 100% 50%;
+  --primary-foreground: 0 0% 100%;
+  --secondary: 240 10% 92%;
+  --secondary-foreground: 240 6% 10%;
+  --muted: 240 10% 92%;
+  --muted-foreground: 240 4% 46%;
+  --accent: 211 100% 96%;
+  --accent-foreground: 211 100% 43%;
+  --border: 240 10% 88%;
+  --input: 240 10% 88%;
+  --ring: 211 100% 50%;
+  --logo-green-hsl: 211 100% 50%;
+  --logo-green: hsl(var(--logo-green-hsl));
+  --surface-raised: 0 0% 100%;
+  --server-selected-bg: hsl(211 100% 94%);
+  --server-selected-text: hsl(211 100% 38%);
+  --radius: 1rem;
+  color-scheme: light;
+  -webkit-tap-highlight-color: transparent;
+}
+
+:root[data-openu60-appearance="dark"],
+html[data-openu60-appearance="dark"] .app-container {
+  --background: 0 0% 0%;
+  --foreground: 0 0% 96%;
+  --card: 240 4% 12%;
+  --card-foreground: 0 0% 96%;
+  --popover: 240 4% 16%;
+  --popover-foreground: 0 0% 96%;
+  --secondary: 240 4% 20%;
+  --secondary-foreground: 0 0% 96%;
+  --muted: 240 4% 20%;
+  --muted-foreground: 240 5% 66%;
+  --accent: 211 55% 18%;
+  --accent-foreground: 211 100% 70%;
+  --border: 240 4% 24%;
+  --input: 240 4% 24%;
+  --surface-raised: 240 4% 12%;
+  --server-selected-bg: hsl(211 65% 18%);
+  --server-selected-text: hsl(211 100% 78%);
+  color-scheme: dark;
+}
+
+html[data-openu60-embedded],
+html[data-openu60-embedded] body {
+  font-family: -apple-system, BlinkMacSystemFont, sans-serif;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+  background: hsl(var(--background));
+}
+
+html[data-openu60-embedded] .dashboard-container { height: 100dvh; }
+html[data-openu60-embedded] .content-area { overscroll-behavior: contain; }
+html[data-openu60-embedded] .home-globe-backdrop,
+html[data-openu60-embedded] .bottom-nav-container,
+html[data-openu60-embedded] .traffic-light-space { display: none; }
+
+html[data-openu60-embedded] :is(button, a, [role="button"], [role="tab"]) {
+  touch-action: manipulation;
+  -webkit-touch-callout: none;
+}
+html[data-openu60-embedded] :is(input, textarea, select) {
+  font-size: 16px;
+  -webkit-user-select: text;
+  user-select: text;
+}
+html[data-openu60-embedded] :is(button, [role="button"]):active {
+  opacity: .72;
+  transition: opacity 120ms ease-out;
+}
+
+html[data-openu60-embedded] .status-bar {
+  height: 32px;
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+}
+html[data-openu60-embedded] .pivot-header { padding: 6px 16px 16px; }
+html[data-openu60-embedded] .pivot-titles {
+  gap: 0;
+  padding: 3px;
+  border-radius: 11px;
+  background: hsl(var(--secondary));
+  transform: none;
+}
+html[data-openu60-embedded] .pivot-title {
+  flex: 1;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 600;
+  color: hsl(var(--muted-foreground));
+}
+html[data-openu60-embedded] .pivot-title--active {
+  background: hsl(var(--card));
+  color: hsl(var(--foreground));
+  box-shadow: 0 1px 3px #00000015;
+}
+
+html[data-openu60-embedded] .server-list { padding: 0 16px 16px; }
+html[data-openu60-embedded] .server-list .section-title {
+  padding: 16px 8px 10px;
+  font-size: 13px;
+  font-weight: 600;
+  color: hsl(var(--muted-foreground));
+}
+html[data-openu60-embedded] .server-item {
+  position: relative;
+  min-height: 76px;
+  padding: 14px;
+  margin-bottom: 6px;
+  border-radius: 16px;
+  background: hsl(var(--card));
+}
+html[data-openu60-embedded] .server-item.selected {
+  background: var(--server-selected-bg);
+  box-shadow: none;
+}
+html[data-openu60-embedded] .server-item .selection-name {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: hsl(var(--foreground)) !important;
+}
+html[data-openu60-embedded] .server-item .server-meta {
+  font-size: 14px;
+  line-height: 1.5;
+  margin-top: 6px;
+  color: hsl(var(--muted-foreground)) !important;
+}
+html[data-openu60-embedded] .server-item.selected :is(.selection-name, .server-meta) {
+  color: var(--server-selected-text) !important;
+}
+html[data-openu60-embedded] .favorite-btn { min-width: 44px; min-height: 44px; }
+
+html[data-openu60-embedded] .connect-button-wrapper {
+  bottom: 0;
+  padding: 12px 16px 14px;
+  background: hsl(var(--background) / .94);
+  border-top: .5px solid hsl(var(--border));
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+}
+html[data-openu60-embedded] .bottom-controls {
+  --control-capsule-height: 40px;
+  max-width: 560px;
+  gap: 10px;
+  margin: 0 auto;
+}
+html[data-openu60-embedded] .options-bar-group {
+  width: 100%;
+  border-radius: 12px;
+  box-shadow: none;
+  background: hsl(var(--card));
+}
+html[data-openu60-embedded] :is(.latency-btn, .route-toggle, .protocol-select) {
+  min-height: 40px;
+  padding: 8px 10px;
+  font-size: 13px;
+  white-space: nowrap;
+}
+html[data-openu60-embedded] .connect-button {
+  height: 50px;
+  border-radius: 15px;
+  font-size: 17px;
+  background: hsl(var(--primary)) !important;
+  box-shadow: none;
+  transform: none;
+}
+html[data-openu60-embedded] .connect-button.connected { background: hsl(211 100% 43%) !important; }
+html[data-openu60-embedded] .connect-button.connecting { background: hsl(35 95% 45%) !important; }
+html[data-openu60-embedded] .connect-button::before { display: none; }
+html[data-openu60-embedded] .connect-button,
+html[data-openu60-embedded] .connect-button:hover { box-shadow: none !important; transform: none; }
+html[data-openu60-embedded] .home-container { padding-bottom: 154px; }
+html[data-openu60-embedded] .line-pill { background: hsl(var(--card)); box-shadow: none; }
+
+html[data-openu60-embedded] .login-page > div:first-child {
+  min-height: 100dvh;
+  gap: 24px;
+  padding: 24px;
+}
+html[data-openu60-embedded] .login-page form { width: 100%; max-width: 380px; }
+
+@media (hover: none) {
+  html[data-openu60-embedded] .server-hover-highlight { display: none; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html[data-openu60-embedded] :is(.pivot-titles, .pivot-track) { transition: none; }
+}

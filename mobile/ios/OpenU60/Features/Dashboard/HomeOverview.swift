@@ -83,7 +83,7 @@ private struct HeroTraffic: View {
                 }
                 TrafficHistoryChart(viewModel: viewModel, fresh: fresh)
                 if !fresh {
-                    Text(CellularCardView.caption(updatedAt: viewModel.trafficUpdatedAt, available: viewModel.isTrafficAvailable,
+                    Text(TrafficCaption.text(updatedAt: viewModel.trafficUpdatedAt, available: viewModel.isTrafficAvailable,
                                                   source: viewModel.trafficStats.source, now: context.date))
                         .font(.caption2).foregroundStyle(.secondary)
                 }

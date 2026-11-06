@@ -186,8 +186,9 @@ if { test "$action" = add && test "$count" = 0; } || { test "$action" = remove &
         awk -v entry="$entry" '$0 == "exit 0" {print entry} {print}' "$target" > "$staged"
         recovered=$(awk -v entry="$entry" '$0 != entry {print}' "$staged" | sha256sum | cut -d ' ' -f1)
     else
+        position=$(grep -Fnx "$entry" "$target" | cut -d: -f1)
         awk -v entry="$entry" '$0 != entry {print}' "$target" > "$staged"
-        recovered=$(awk -v entry="$entry" '$0 == "exit 0" {print entry} {print}' "$staged" | sha256sum | cut -d ' ' -f1)
+        recovered=$(awk -v entry="$entry" -v position="$position" 'NR == position {print entry} {print}' "$staged" | sha256sum | cut -d ' ' -f1)
     fi
     test "$original" = "$recovered"
     sh -n "$staged"

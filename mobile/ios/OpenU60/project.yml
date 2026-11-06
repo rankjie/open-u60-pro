@@ -28,6 +28,10 @@ targets:
       - path: Features
       - path: Navigation
       - path: Resources
+        excludes:
+          - RouterPanda
+      - path: Resources/RouterPanda
+        type: folder
       - path: Shared
     dependencies:
       - target: SignalLiveActivityExtension

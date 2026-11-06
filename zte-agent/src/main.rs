@@ -22,6 +22,7 @@ mod modem_ext;
 mod network_ext;
 mod oos_policy;
 mod power;
+mod panda;
 mod powerbank_reserve;
 mod qrtr_uim;
 mod router;
@@ -40,6 +41,7 @@ mod stk;
 mod system;
 mod tailscale;
 mod telephony;
+mod traffic_usage;
 mod ubus;
 mod usb;
 mod wifi;
@@ -59,6 +61,11 @@ const DEFAULT_THREADS: usize = 4;
 fn main() {
     // Diagnostics: `zte-agent esim-native chip info` runs one native eSIM command and exits.
     let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("panda-status") {
+        let (status, value) = panda::PandaRouter::new().native_status();
+        println!("{value}");
+        std::process::exit(if status == 200 { 0 } else { 1 });
+    }
     if args.get(1).map(String::as_str) == Some("wifi-status") {
         if let Err(error) = wifi_uplink::ui_status_cli() { eprintln!("{error}"); std::process::exit(1); }
         return;
@@ -135,6 +142,7 @@ fn main() {
     state.mms.start();
     state.doh.auto_start();
     state.wifi_uplink.attach_connection(state.remote_calling.clone());
+    state.wifi_uplink.attach_panda(state.panda.clone());
     state.wifi_uplink.start();
     state.scheduler.start(Arc::clone(&state));
     state
@@ -142,6 +150,7 @@ fn main() {
         .start(charger_rx, Arc::clone(&state.cache));
     state.sms_forward.start(sms_rx, service_rx, wan_status_rx);
     state.tailscale.auto_start();
+    state.traffic_usage.start();
     state.tailscale.start_wan_watch(ts_wan_rx);
     state.oos_policy.start(
         Box::new(oos_policy::DeviceEffects::new(Arc::clone(&state))),

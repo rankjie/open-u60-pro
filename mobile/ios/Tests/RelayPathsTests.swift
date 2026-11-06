@@ -10,6 +10,8 @@ import Foundation
         Self.started.append(address); return port
     }
     func stop() { Self.stopped.append(address) }
+    func diagnosis(since: ContinuousClock.Instant) -> String? { address == Self.handshaking ? "QUIC handshake not finished" : nil }
+    static var handshaking: String?
 }
 
 @main struct RelayPathsTests {
@@ -44,7 +46,7 @@ import Foundation
             // A probe takes as long as the path's latency, like a real one; failures time out.
             let value = latency[base.absoluteString] ?? nil
             try? await Task.sleep(for: .milliseconds(Int((value ?? 0.3) * 1000)))
-            return value
+            return value.map(PathProbe.answered) ?? .failed("No answer within 4 s")
         })
 
         // Automatic: the fastest answering path.
@@ -53,6 +55,8 @@ import Foundation
                      "chose \(paths.current) base \(base) options \(paths.options)")
         precondition(paths.options.map(\.id) == [RelayPaths.direct, hangzhou.address, netherlands.address, broken.address])
         precondition(paths.options.last?.reachable == false)
+        // A tunnel that cannot open its local port says so.
+        precondition(paths.options.last?.failure?.hasPrefix("Local port: ") == true, "\(paths.options.last!)")
         // Late probes still fill in the list after the choice.
         for _ in 0..<200 where paths.options.first(where: { $0.id == netherlands.address })?.latency == nil {
             try? await Task.sleep(for: .milliseconds(10))
@@ -75,8 +79,12 @@ import Foundation
 
         // Nothing answers: the direct address remains the target, so failures stay visible.
         latency = [:]
+        FakeTunnel.handshaking = netherlands.address
         base = await paths.select(server: server, token: "phone-token", doors: [netherlands], preference: nil)
         precondition(paths.current == RelayPaths.direct && base == server)
+        // A failed door reports what its tunnel knows; the direct path keeps the request's own error.
+        precondition(paths.options.first { $0.id == netherlands.address }?.failure == "QUIC handshake not finished")
+        precondition(paths.options.first { $0.id == RelayPaths.direct }?.failure == "No answer within 4 s")
         paths.stop()
         precondition(paths.options.isEmpty && FakeTunnel.stopped.contains(netherlands.address))
         print("Relay paths: door parsing, fastest choice, manual preference, fallback and tunnel reuse passed")

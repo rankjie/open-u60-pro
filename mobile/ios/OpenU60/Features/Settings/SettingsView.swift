@@ -39,6 +39,9 @@ struct SettingsView: View {
                     }.listRowInsets(SettingsRow.insets)
                 }
                 Section("Services") {
+                    NavigationLink { PandaWebView(client: client, session: app.device.panda) } label: {
+                        SettingsRow(title: "PandaFan", icon: "network", color: .green)
+                    }.listRowInsets(SettingsRow.insets)
                     NavigationLink {
                         MessageSettingsView(client: client, authManager: authManager)
                     } label: {

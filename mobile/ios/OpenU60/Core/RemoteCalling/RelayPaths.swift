@@ -42,6 +42,17 @@ struct CallingDoor: Codable, Hashable {
 @MainActor protocol DoorTunnel: AnyObject {
     func start() async throws -> UInt16
     func stop()
+    /// Why the tunnel could not carry a connection since `since`, or what it is still waiting
+    /// for; nil when it has nothing to add to the request's own error.
+    func diagnosis(since: ContinuousClock.Instant) -> String?
+}
+
+/// The outcome of one end-to-end probe of a path.
+enum PathProbe: Equatable {
+    case answered(TimeInterval)
+    case failed(String)
+
+    var answered: Bool { if case .answered = self { true } else { false } }
 }
 
 /// The ways this phone can reach its calling service: the HTTPS address and each door.
@@ -57,18 +68,20 @@ final class RelayPaths {
         var latency: TimeInterval?
         /// nil while the probe is still running.
         var reachable: Bool?
+        /// Why the last probe failed.
+        var failure: String?
     }
 
     private(set) var options: [Option] = []
     private(set) var current = RelayPaths.direct
     @ObservationIgnored private var tunnels: [String: (tunnel: any DoorTunnel, port: UInt16)] = [:]
     @ObservationIgnored private let makeTunnel: @MainActor (CallingDoor) -> (any DoorTunnel)?
-    @ObservationIgnored private let probe: @MainActor (URL, String) async -> TimeInterval?
+    @ObservationIgnored private let probe: @MainActor (URL, String) async -> PathProbe
     @ObservationIgnored private var generation = UUID()
     @ObservationIgnored private var selecting: Task<URL, Never>?
 
     init(makeTunnel: @escaping @MainActor (CallingDoor) -> (any DoorTunnel)?,
-         probe: @escaping @MainActor (URL, String) async -> TimeInterval? = RelayPaths.status) {
+         probe: @escaping @MainActor (URL, String) async -> PathProbe = RelayPaths.status) {
         self.makeTunnel = makeTunnel
         self.probe = probe
     }
@@ -98,9 +111,19 @@ final class RelayPaths {
             entry.tunnel.stop(); tunnels[address] = nil
         }
         var candidates: [(id: String, label: String, base: URL)] = [(Self.direct, "Direct", server)]
+        var startFailures: [String: String] = [:]
         for door in doors {
-            if tunnels[door.address] == nil, let tunnel = makeTunnel(door) {
-                if let port = try? await tunnel.start() { tunnels[door.address] = (tunnel, port) } else { tunnel.stop() }
+            if tunnels[door.address] == nil {
+                if let tunnel = makeTunnel(door) {
+                    do {
+                        tunnels[door.address] = (tunnel, try await tunnel.start())
+                    } catch {
+                        startFailures[door.address] = "Local port: \(error.localizedDescription)"
+                        tunnel.stop()
+                    }
+                } else {
+                    startFailures[door.address] = "Invalid door address"
+                }
             }
             if let port = tunnels[door.address]?.port, let base = URL(string: "http://127.0.0.1:\(port)") {
                 candidates.append((door.address, door.label, base))
@@ -108,7 +131,8 @@ final class RelayPaths {
         }
         options = candidates.map { Option(id: $0.id, label: $0.label, latency: nil, reachable: nil) }
             + doors.filter { door in !candidates.contains { $0.id == door.address } }
-                .map { Option(id: $0.address, label: $0.label, latency: nil, reachable: false) }
+                .map { Option(id: $0.address, label: $0.label, latency: nil, reachable: false,
+                              failure: startFailures[$0.address]) }
         // The choice is made shortly after the first answer, from the measured latencies of the
         // paths that answered by then, so a dead door costs nothing. The short grace absorbs
         // answers that completed together but resumed out of order. A manual choice waits for
@@ -120,14 +144,25 @@ final class RelayPaths {
         let (events, sink) = AsyncStream.makeStream(of: Event.self)
         for candidate in candidates {
             Task { @MainActor [probe] in
-                let latency = await probe(candidate.base, token)
+                let started = ContinuousClock.now
+                let outcome = await probe(candidate.base, token)
                 // A newer selection or stop() supersedes this one.
                 guard self.generation == generation else { sink.finish(); return }
                 if let index = self.options.firstIndex(where: { $0.id == candidate.id }) {
-                    self.options[index].latency = latency
-                    self.options[index].reachable = latency != nil
+                    switch outcome {
+                    case .answered(let latency):
+                        self.options[index].latency = latency
+                        self.options[index].reachable = true
+                        self.options[index].failure = nil
+                    case .failed(let reason):
+                        self.options[index].latency = nil
+                        self.options[index].reachable = false
+                        // The tunnel knows the QUIC side; the request only sees a closed socket.
+                        self.options[index].failure =
+                            self.tunnels[candidate.id]?.tunnel.diagnosis(since: started) ?? reason
+                    }
                 }
-                sink.yield(.answered(reachable: latency != nil))
+                sink.yield(.answered(reachable: outcome.answered))
             }
         }
         var pending = candidates.count
@@ -166,14 +201,24 @@ final class RelayPaths {
         current = Self.direct
     }
 
+    static let probeTimeout: TimeInterval = 4
+
     /// An authenticated status request: the whole path to the service, not only the first hop.
-    static func status(_ base: URL, _ token: String) async -> TimeInterval? {
-        var request = URLRequest(url: base.appending(path: "v1/status"), timeoutInterval: 4)
+    static func status(_ base: URL, _ token: String) async -> PathProbe {
+        var request = URLRequest(url: base.appending(path: "v1/status"), timeoutInterval: probeTimeout)
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         let started = ContinuousClock.now
-        guard let (_, response) = try? await URLSession.shared.data(for: request),
-              let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else { return nil }
+        let response: URLResponse
+        do {
+            (_, response) = try await URLSession.shared.data(for: request)
+        } catch let error as URLError where error.code == .timedOut {
+            return .failed("No answer within \(Int(probeTimeout)) s")
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+        guard let status = (response as? HTTPURLResponse)?.statusCode else { return .failed("No HTTP response") }
+        guard (200..<300).contains(status) else { return .failed("HTTP \(status)") }
         let elapsed = started.duration(to: .now).components
-        return Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18
+        return .answered(Double(elapsed.seconds) + Double(elapsed.attoseconds) / 1e18)
     }
 }

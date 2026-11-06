@@ -1,22 +1,7 @@
 import SwiftUI
 
-struct CellularCardView: View, Equatable {
-    let wanIPv4: String
-    let wanIPv6: String
-    let speed: TrafficSpeed
-    let trafficStats: TrafficStats
-    let isTrafficAvailable: Bool
-    let trafficUpdatedAt: Date?
-    /// Measured seconds between distinct samples; sizes the odometer roll. See
-    /// `DashboardViewModel.trafficSampleInterval`.
-    var trafficSampleInterval: TimeInterval = 1
-    var compact = false
-
-    private func trafficCaption(at now: Date) -> String {
-        Self.caption(updatedAt: trafficUpdatedAt, available: isTrafficAvailable, source: trafficStats.source, now: now)
-    }
-
-    static func caption(updatedAt: Date?, available: Bool, source: String, now: Date) -> String {
+enum TrafficCaption {
+    static func text(updatedAt: Date?, available: Bool, source: String, now: Date) -> String {
         guard let updatedAt else { return "Live traffic unavailable" }
         let age = max(0, Int(now.timeIntervalSince(updatedAt)))
         if !available || age >= 5 {
@@ -26,53 +11,54 @@ struct CellularCardView: View, Equatable {
         return source == "wwandst" ? "Live cellular traffic · all devices"
             : "Estimated cellular traffic · all devices"
     }
+}
+
+/// Live traffic, its recent history and totals in one card. `chart` observes the history on
+/// its own, so equality covers only the values this view draws.
+struct CellularCardView<Chart: View>: View, Equatable {
+    let wanIPv4: String
+    let wanIPv6: String
+    let speed: TrafficSpeed
+    let trafficStats: TrafficStats
+    let isTrafficAvailable: Bool
+    let trafficUpdatedAt: Date?
+    /// Measured seconds between distinct samples; sizes the odometer roll. See
+    /// `DashboardViewModel.trafficSampleInterval`.
+    var trafficSampleInterval: TimeInterval = 1
+    @ViewBuilder let chart: Chart
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.wanIPv4 == rhs.wanIPv4 && lhs.wanIPv6 == rhs.wanIPv6 && lhs.speed == rhs.speed
+            && lhs.trafficStats == rhs.trafficStats && lhs.isTrafficAvailable == rhs.isTrafficAvailable
+            && lhs.trafficUpdatedAt == rhs.trafficUpdatedAt && lhs.trafficSampleInterval == rhs.trafficSampleInterval
+    }
+
+    private func trafficCaption(at now: Date) -> String {
+        TrafficCaption.text(updatedAt: trafficUpdatedAt, available: isTrafficAvailable, source: trafficStats.source, now: now)
+    }
 
     var body: some View {
         CardView {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Label(trafficStats.source == "uplink" ? "Wi-Fi upstream traffic" : "Cellular traffic",
-                          systemImage: "arrow.up.arrow.down")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    if compact { Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary) }
-                }
-
-                if !compact && !wanIPv4.isEmpty {
-                    HStack {
-                        Text("WAN IP")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(wanIPv4)
-                            .font(.caption.monospacedDigit())
-                    }
-                }
-                if !compact && !wanIPv6.isEmpty {
-                    HStack {
-                        Text("WAN IPv6")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                        Spacer()
-                        Text(wanIPv6)
-                            .font(.caption2.monospacedDigit())
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                    }
-                }
+            VStack(alignment: .leading, spacing: 12) {
+                Label(trafficStats.source == "uplink" ? "Wi-Fi upstream traffic" : "Cellular traffic",
+                      systemImage: "arrow.up.arrow.down")
+                    .font(.subheadline.weight(.semibold))
 
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     let fresh = isTrafficAvailable && trafficUpdatedAt.map { context.date.timeIntervalSince($0) < 5 } == true
                     HStack(spacing: 16) {
+                        // Icon colours match the chart's lines.
                         VStack(alignment: .leading, spacing: 6) {
-                            Label("Download", systemImage: "arrow.down").font(.caption).foregroundStyle(.secondary)
+                            Label { Text("Download") } icon: { Image(systemName: "arrow.down").foregroundStyle(.blue) }
+                                .font(.caption).foregroundStyle(.secondary)
                             LiveTrafficValue(bytesPerSecond: fresh ? speed.downloadBytesPerSec : nil,
                                              sampleInterval: trafficSampleInterval)
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                         Divider()
                         VStack(alignment: .leading, spacing: 6) {
-                            Label("Upload", systemImage: "arrow.up").font(.caption).foregroundStyle(.secondary)
+                            Label { Text("Upload") } icon: { Image(systemName: "arrow.up").foregroundStyle(.teal) }
+                                .font(.caption).foregroundStyle(.secondary)
                             LiveTrafficValue(bytesPerSecond: fresh ? speed.uploadBytesPerSec : nil,
                                              sampleInterval: trafficSampleInterval)
                         }
@@ -81,18 +67,35 @@ struct CellularCardView: View, Equatable {
                     .fixedSize(horizontal: false, vertical: true)
                 }
 
+                chart
+
                 TimelineView(.periodic(from: .now, by: 1)) { context in
                     Text(trafficCaption(at: context.date))
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
 
-                if !compact {
-                    Divider()
-                    TrafficTotalRow(label: "Downloaded", bytes: trafficStats.rxBytes,
-                                    sampleInterval: trafficSampleInterval)
-                    TrafficTotalRow(label: "Uploaded", bytes: trafficStats.txBytes,
-                                    sampleInterval: trafficSampleInterval)
+                Divider()
+                TrafficTotalRow(label: "Downloaded", bytes: trafficStats.rxBytes,
+                                sampleInterval: trafficSampleInterval)
+                TrafficTotalRow(label: "Uploaded", bytes: trafficStats.txBytes,
+                                sampleInterval: trafficSampleInterval)
+                if !wanIPv4.isEmpty {
+                    HStack {
+                        Text("WAN IP").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Text(wanIPv4).font(.caption.monospacedDigit())
+                    }
+                }
+                if !wanIPv6.isEmpty {
+                    HStack {
+                        Text("WAN IPv6").font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Text(wanIPv6)
+                            .font(.caption2.monospacedDigit())
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
                 }
             }
         }

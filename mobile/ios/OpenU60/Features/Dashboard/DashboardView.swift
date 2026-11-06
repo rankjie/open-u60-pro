@@ -11,6 +11,7 @@ struct DashboardView: View {
 
     @State private var signalMonitorVM: SignalMonitorViewModel?
     @State private var networkModeVM: NetworkModeViewModel?
+    @State private var trafficUsageVM: TrafficUsageViewModel?
     @State private var detail: DashboardDetail? = DashboardDetail.debugInitial
     @State private var showCPUDetails = false
     @State private var showAllDevices = true
@@ -74,6 +75,9 @@ struct DashboardView: View {
                 if networkModeVM == nil {
                     networkModeVM = NetworkModeViewModel(client: client, authManager: authManager)
                 }
+                if trafficUsageVM == nil {
+                    trafficUsageVM = TrafficUsageViewModel(client: client)
+                }
             }
             .sheet(item: $detail) { selected in
                 dashboardDetail(selected)
@@ -91,8 +95,20 @@ struct DashboardView: View {
                     _ = await (dashboard, usb)
                 }
             }
-            .toolbar(.hidden, for: .navigationBar)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { detail = .internet } label: {
+                        Label("Internet source", systemImage: internetSourceIcon)
+                    }
+                    .accessibilityIdentifier("home-internet-source")
+                }
+            }
         }
+    }
+
+    private var internetSourceIcon: String {
+        let mode = (internetModel.status?.config ?? viewModel.restoredInternetConfig)?.mode
+        return mode == .repeater ? "wifi" : "simcard.fill"
     }
 
     @ViewBuilder
@@ -143,12 +159,8 @@ struct DashboardView: View {
                     VStack(spacing: 12) {
                         if selected == .traffic {
                             CellularCardScope(viewModel: viewModel)
-                            TimelineView(.periodic(from: .now, by: 1)) { context in
-                                TrafficHistoryChart(viewModel: viewModel, fresh: viewModel.isTrafficAvailable
-                                    && viewModel.trafficUpdatedAt.map { context.date.timeIntervalSince($0) < 5 } == true,
-                                    height: 140, showsPeak: true)
-                                    .padding(16)
-                                    .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: Design.corner))
+                            if let trafficUsageVM {
+                                TrafficUsageCard(viewModel: trafficUsageVM, cellularRate: freshModemRate)
                             }
                             Text("These speeds show current cellular traffic across all connected devices. A speed test reports throughput over its test period; the live numbers change throughout that period.")
                                 .font(.subheadline).foregroundStyle(.secondary)
@@ -170,6 +182,13 @@ struct DashboardView: View {
                 .task { if selected == .wifi { await viewModel.refresh() } }
             }
         }
+    }
+
+    /// The live rate when it comes from the modem's own counters (cellular) and is current.
+    private var freshModemRate: TrafficSpeed? {
+        guard viewModel.isTrafficAvailable, viewModel.trafficStats.source == "wwandst",
+              let at = viewModel.trafficUpdatedAt, Date().timeIntervalSince(at) < 5 else { return nil }
+        return viewModel.speed
     }
 
     private var bannerConfigs: [SIMAlertBanner.Config] {
@@ -265,7 +284,6 @@ struct DashboardView: View {
 
 private struct CellularCardScope: View {
     let viewModel: DashboardViewModel
-    var compact = false
 
     var body: some View {
         CellularCardView(
@@ -275,9 +293,14 @@ private struct CellularCardScope: View {
             trafficStats: viewModel.trafficStats,
             isTrafficAvailable: viewModel.isTrafficAvailable,
             trafficUpdatedAt: viewModel.trafficUpdatedAt,
-            trafficSampleInterval: viewModel.trafficSampleInterval,
-            compact: compact
-        )
+            trafficSampleInterval: viewModel.trafficSampleInterval
+        ) {
+            TimelineView(.periodic(from: .now, by: 1)) { context in
+                TrafficHistoryChart(viewModel: viewModel, fresh: viewModel.isTrafficAvailable
+                    && viewModel.trafficUpdatedAt.map { context.date.timeIntervalSince($0) < 5 } == true,
+                    height: 140, showsPeak: true)
+            }
+        }
     }
 }
 

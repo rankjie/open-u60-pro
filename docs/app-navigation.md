@@ -1,7 +1,10 @@
 # App navigation
 
 The normal OpenU60 app has four tabs: Home, Calls, Messages, and Settings. Home
-has no navigation bar and states each reading once.
+states each reading once. Its only bar item, Internet source, shows the SIM or
+Wi-Fi symbol for the current source and opens the SIM Hotspot / Wi-Fi Repeater
+switch. Bar items with a symbol (Home's Internet source, Calls' History) move to
+the side bar on the iPhone Duo outer display.
 
 Home starts with the internet card: Cellular and the network type for SIM
 Hotspot, or the upstream network and band for Wi-Fi Repeater, the connection
@@ -64,9 +67,21 @@ and advanced tools. App connection, appearance/refresh, and About have their own
 pages. Common actions precede radio locks and other advanced settings. Tools that
 only displayed a placeholder are omitted. Existing working tools remain available.
 
+Settings → PandaFan embeds the RouterPanda page. Account login, line selection,
+connection and settings control the core on U60 through the same Local/P2P/Relay
+transport as other device operations. The native touchscreen shares that runtime
+through Home menu → 帮助 → PandaFan. See [PandaFan on U60](panda-router.md).
+
+Home's Live traffic sheet ranks LAN devices and router processes below the chart, by
+traffic for today, 7 days, 30 days or since reset, with each one's live rate. On the
+SIM uplink, traffic the modem forwarded in hardware is shown as Unattributed. See
+[Data usage](traffic-usage.md).
+
 The server list also shows the paths to the selected server: its HTTPS address and the
 QUIC doors the service advertises (server README, "QUIC doors"), each with its measured
-latency. Automatic uses the first path that answers before each connection; a chosen path
+latency, or, when it did not answer, why: the HTTP status, no answer within 4 seconds, or
+what the door's QUIC tunnel reported (handshake unfinished or timed out, pin mismatch,
+connection closed). Automatic uses the first path that answers before each connection; a chosen path
 is used while it answers. Connection details name the path in use.
 
 Calls owns the dialer, in-call controls, and connection/pairing sheet. Its server

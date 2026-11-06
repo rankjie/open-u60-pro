@@ -52,6 +52,13 @@ static int probe_main(int argc,char **argv,char **env){
     tap(30,45);CHECK(ui.page==0);native_calls_refresh(display,1);tap(236,410);CHECK(ui.page==HELP&&help_clicks==0);native_calls_refresh(display,1);CHECK(!output(argv[2]));
     tap(160,174);CHECK(upgrade_clicks==1&&*route==42&&ui.page==0);*route=0;native_calls_refresh(display,1);
     tap(236,410);native_calls_refresh(display,1);tap(160,113);CHECK(help_clicks==1&&*route==43);*route=0;native_calls_refresh(display,1);
+    tap(236,410);native_calls_refresh(display,1);tap(160,234);CHECK(ui.page==PANDA);native_calls_refresh(display,1);
+    ui_panda(j_parse("{\"ok\":true,\"data\":{\"loggedIn\":true,\"connected\":false,\"busy\":false,\"phase\":\"idle\",\"selected\":\"-1\",\"lines\":[{\"id\":\"-1\",\"name\":\"AUTO\"},{\"id\":\"9\",\"name\":\"Tokyo\"},{\"id\":\"10\",\"name\":\"Amsterdam\"},{\"id\":\"11\",\"name\":\"Paris\"},{\"id\":\"12\",\"name\":\"London\"}]}}"));
+    native_calls_refresh(display,1);tap(160,258);CHECK(strstr(ui.command,"panda-action")&&strstr(ui.command,"9"));
+    ui.in_flight=0;*ui.command=0;tap(230,446);native_calls_refresh(display,1);CHECK(panda_offset==4);
+    tap(85,446);native_calls_refresh(display,1);CHECK(panda_offset==0);tap(160,140);CHECK(strstr(ui.command,"connect"));
+    ui.in_flight=0;*ui.command=0;native_calls_refresh(display,0);CHECK(ui.page==0&&native_is_hidden(panda_page));
+    ui.page=PANDA;ui_panda(NULL);native_calls_refresh(display,1);CHECK(strstr(native_lvgl.label_get_text(panda_state),"不可用"));ui.page=0;
     tap(83,410);native_calls_refresh(display,0);CHECK(ui.page==0&&native_is_hidden(history));
     native_obj *lock=lock_fixture(layers[2]);CHECK(lock);native_visible(layers[2],1);native_calls_refresh(display,0);CHECK(!native_is_hidden(banner));
     uint32_t banner_flags;memcpy(&banner_flags,(char*)banner+48,4);CHECK(!(banner_flags&2));

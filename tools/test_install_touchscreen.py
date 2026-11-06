@@ -66,6 +66,14 @@ class ScreenBootEntryTests(unittest.TestCase):
         return subprocess.run(["sh", "-c", installer.boot_entry_script(enabled, path)],
                               capture_output=True, text=True, timeout=5)
 
+    def test_removing_screen_entry_preserves_a_later_panda_service_entry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "startup"
+            other = "/etc/init.d/openu60-panda start >/tmp/openu60-panda.boot.log 2>&1 &\n"
+            path.write_text("#!/bin/sh\n" + installer.SCREEN_BOOT_ENTRY + "\n" + other + "exit 0\n")
+            self.assertEqual(self.run_edit(False, path).returncode, 0)
+            self.assertEqual(path.read_text(), "#!/bin/sh\n" + other + "exit 0\n")
+
     def test_add_remove_and_retries_preserve_all_unrelated_bytes_and_permissions(self):
         for body in ["opaque_fixture='synthetic ${literal} `text`'", "# 合成测试数据\nopaque_fixture='synthetic value with spaces'"]:
             with self.subTest(body=body), tempfile.TemporaryDirectory() as directory:

@@ -12,6 +12,7 @@
 #define UI_MAX 65536
 struct ui_network { char ssid[129], security[16]; int signal; };
 struct ui_call {char number[64],state[16],direction[12];uint64_t started_at,answered_at;};
+struct ui_panda_line { char id[128], name[256]; };
 enum ui_hotspot_state {UI_HOTSPOT_UNKNOWN, UI_HOTSPOT_DISABLED, UI_HOTSPOT_ENABLED};
 struct ui_state {
     pthread_mutex_t mutex;
@@ -32,6 +33,9 @@ struct ui_state {
     struct ui_call calls[100];
     int call_count, calls_valid;
     char calls_error[256];
+    struct ui_panda_line panda_lines[128];
+    int panda_count, panda_valid, panda_logged_in, panda_connected, panda_busy;
+    char panda_selected[128], panda_phase[32], panda_error[256];
 };
 extern struct ui_state ui;
 extern struct json_object *(*j_parse)(const char *);
@@ -52,6 +56,7 @@ void ui_clear(void *data, size_t size);
 void ui_status(struct json_object *response);
 void ui_hotspot_status(const char *response);
 void ui_calls(struct json_object *response);
+void ui_panda(struct json_object *response);
 int ui_command(const char *action, struct json_object *body);
 int ui_busy(void);
 void ui_click(int x, int y);

@@ -35,6 +35,8 @@ enum RelayTunnelError: Error {
     /// A started, unused stream left by `probe()`.
     private var spare: (group: NWConnectionGroup, stream: NWConnection)?
     private var pipes: [ObjectIdentifier: Pipe] = [:]
+    /// The last local connection the tunnel could not carry, for path diagnostics.
+    private var lastFailure: (at: ContinuousClock.Instant, reason: String)?
 
     init(host: String, port: UInt16, pin: Data) {
         precondition(pin.count == 32, "A relay pin is a SHA-256 digest")
@@ -99,6 +101,22 @@ enum RelayTunnelError: Error {
             stream.startDataTransferReport().collect(queue: queue) { c.resume(returning: $0) }
         }
         return report.aggregatePathReport.transportSmoothedRTT
+    }
+
+    func diagnosis(since: ContinuousClock.Instant) -> String? {
+        if let lastFailure, lastFailure.at >= since { return lastFailure.reason }
+        if connecting != nil { return "QUIC handshake not finished" }
+        return nil
+    }
+
+    nonisolated static func describe(_ error: Error) -> String {
+        switch error {
+        case RelayTunnelError.handshakeTimeout: "QUIC handshake timed out"
+        case RelayTunnelError.pinMismatch: "Certificate does not match the door's pin"
+        case RelayTunnelError.connectionClosed: "QUIC connection closed"
+        case let error as NWError: "QUIC: \(error.debugDescription)"
+        default: error.localizedDescription
+        }
     }
 
     /// Cancels the listener, the QUIC connection and every forwarded connection.
@@ -215,6 +233,7 @@ enum RelayTunnelError: Error {
             let (_, stream) = try await openStream()
             pipe.attach(stream)
         } catch {
+            lastFailure = (.now, Self.describe(error))
             // The local client sees a closed socket, never data from an unverified peer.
             pipe.close()
         }
