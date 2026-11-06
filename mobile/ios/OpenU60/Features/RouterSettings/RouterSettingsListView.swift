@@ -36,7 +36,8 @@ struct RouterSettingsListView: View {
         case telemetryBlocker
         case vpnPassthrough
         case qos
-        case deviceControls
+        case power
+        case restart
         case usbMode
         case deviceInfo
         case clients
@@ -137,8 +138,11 @@ struct RouterSettingsListView: View {
                     Section("System") {
                         NavigationLink { destination(for: .deviceInfo) } label: { SettingsRow(title: "Device information", icon: "info.circle") }.listRowInsets(SettingsRow.insets)
                         NavigationLink { destination(for: .usbMode) } label: { SettingsRow(title: "USB mode", icon: "cable.connector") }.listRowInsets(SettingsRow.insets)
-                        NavigationLink { destination(for: .deviceControls) } label: {
-                            SettingsRow(title: "Restart & power", icon: "power")
+                        NavigationLink { destination(for: .power) } label: {
+                            SettingsRow(title: "Battery & power", icon: "battery.75percent")
+                        }.listRowInsets(SettingsRow.insets)
+                        NavigationLink { destination(for: .restart) } label: {
+                            SettingsRow(title: "Restart & reset", icon: "power")
                         }.listRowInsets(SettingsRow.insets)
                     }
                 }
@@ -224,9 +228,13 @@ struct RouterSettingsListView: View {
             PushedModelHost(DeviceInfoViewModel(client:client,authManager:authManager)) {DeviceInfoView(viewModel:$0)}
         case .usbMode:
             USBModeView(viewModel: app.device.usb)
-        case .deviceControls:
+        case .power:
             PushedModelHost(DeviceControlViewModel(client: client, authManager: authManager)) {
-                DeviceControlView(viewModel: $0)
+                PowerSettingsView(viewModel: $0)
+            }
+        case .restart:
+            PushedModelHost(DeviceControlViewModel(client: client, authManager: authManager)) {
+                RestartResetView(viewModel: $0)
             }
         }
     }

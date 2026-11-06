@@ -1,19 +1,11 @@
 import SwiftUI
 
-struct DeviceControlView: View {
+/// Battery and power behaviour: what Home's battery sheet opens and Power & system lists first.
+struct PowerSettingsView: View {
     @Bindable var viewModel: DeviceControlViewModel
-
-    private var controlsDisabled: Bool { viewModel.isLoading }
 
     var body: some View {
         List {
-
-            Section {
-                RestartRouterButton(viewModel: viewModel)
-            } footer: {
-                Text("The router will restart. This takes about 60 seconds.")
-            }
-
             ChargeLimitSection(viewModel: viewModel)
 
             Section {
@@ -24,7 +16,7 @@ struct DeviceControlView: View {
                         Task { await viewModel.setPowerSave(enabled: val) }
                     }
                 ))
-                    .disabled(controlsDisabled)
+                    .disabled(viewModel.isLoading)
             } footer: {
                 Text("Restricts data communication speed to reduce consumption and extend battery life.")
             }
@@ -37,7 +29,7 @@ struct DeviceControlView: View {
                         Task { await viewModel.setFastBoot(enabled: val) }
                     }
                 ))
-                    .disabled(controlsDisabled)
+                    .disabled(viewModel.isLoading)
             } footer: {
                 Text("When enabled, powering off suspends to RAM for near-instant boot. Disabling uses full shutdown (saves battery when off).")
             }
@@ -50,7 +42,7 @@ struct DeviceControlView: View {
                         Task { await viewModel.setAutoSleep(enabled: val, timeout: val ? viewModel.autoSleepTimeout : nil) }
                     }
                 ))
-                    .disabled(controlsDisabled)
+                    .disabled(viewModel.isLoading)
 
                 if viewModel.autoSleepEnabled {
                     Picker("Idle Timeout", selection: Binding(
@@ -67,23 +59,42 @@ struct DeviceControlView: View {
                         Text("1 hour").tag("60")
                         Text("2 hours").tag("120")
                     }
-                    .disabled(controlsDisabled)
+                    .disabled(viewModel.isLoading)
                 }
             } footer: {
                 Text("Automatically enters low-power sleep when no WiFi clients are connected and the idle timeout expires. Press the power button to wake.")
+            }
+
+        }
+        .task { await viewModel.refresh() }
+        .navigationTitle("Battery & power")
+        .operationStatus(message: viewModel.message, isError: viewModel.messageIsError, isLoading: viewModel.isLoading)
+    }
+}
+
+/// Reboot and factory reset, kept apart from everyday power settings.
+struct RestartResetView: View {
+    @Bindable var viewModel: DeviceControlViewModel
+
+    var body: some View {
+        List {
+            Section {
+                RestartRouterButton(viewModel: viewModel)
+            } footer: {
+                Text("The router will restart. This takes about 60 seconds.")
             }
 
             Section {
                 Button("Factory Reset", role: .destructive) {
                     viewModel.showFactoryResetConfirm = true
                 }
-                .disabled(controlsDisabled)
+                .disabled(viewModel.isLoading)
             } footer: {
                 Text("This will erase all settings and restore factory defaults. This cannot be undone.")
             }
         }
         .task { await viewModel.refresh() }
-        .navigationTitle("Device Controls")
+        .navigationTitle("Restart & reset")
         .operationStatus(message: viewModel.message, isError: viewModel.messageIsError, isLoading: viewModel.isLoading)
         .sheet(isPresented: $viewModel.showFactoryResetConfirm) {
             PasswordConfirmView(

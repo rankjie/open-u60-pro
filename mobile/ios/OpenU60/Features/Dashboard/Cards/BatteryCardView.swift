@@ -53,6 +53,7 @@ struct BatteryDetailSheet: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                     ChargeLimitSection(viewModel: chargeControl)
+                    NavigationLink("Battery & power") { PowerSettingsView(viewModel: chargeControl) }
                 }
             }
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }

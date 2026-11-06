@@ -40,7 +40,7 @@ USB is connected. Signal Live Activity controls live inside signal details. Wi-F
 sharing has an explicit button instead of an invisible card-wide tap target.
 Frequent actions sit on the Home sheets they belong to: Wi-Fi & devices links to the
 hotspot name and password, Live traffic to the speed test, the battery sheet holds the
-charge limit, and connection details offer Reboot behind the router password.
+charge limit and opens Battery & power, and connection details offer Reboot behind the router password.
 Wi-Fi & devices labels each band by its current role: Upstream shows the selected
 network and connection state, Hotspot shows the broadcast network, and unused
 bands show Disabled. Home and its detail sheets share one internet-status poller.
@@ -61,7 +61,10 @@ mode starts with the upstream → U60 → hotspot diagram, then the selected ban
 and network list. Accessibility text sizes use a vertical path.
 
 Settings groups device networking, cellular/SIM, security, and system controls.
-Power & system → Restart & power lists Reboot first and Factory Reset last.
+Power & system splits Battery & power (charge limit, power saving, fast boot, auto
+sleep) from Restart & reset (Reboot, then Factory Reset). Hotspot settings show each
+band's switch, name and password; channel, bandwidth, power, security, hidden network
+and Wi-Fi 7 sit one level down under Advanced and share the same Apply.
 Hub rows show the last known state (connected devices, network type, battery,
 unread messages, connection route) without issuing requests of their own; opening
 Settings before Home has polled triggers one batched refresh. Settings screens
