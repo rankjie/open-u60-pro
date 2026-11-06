@@ -46,7 +46,7 @@ struct CallingServersView: View {
                     .disabled(manager.serverOperationInProgress)
                     .accessibilityIdentifier("calling-add-server")
             } footer: {
-                Text("Remote control and calls use the selected server. Each address keeps its own pairing. Adding an address keeps your current server selected; deploy and pair the new server before using it.")
+                Text("Each address has its own pairing. Pair a new server before selecting it.")
             }
             if !manager.paths.options.isEmpty {
                 RelayPathsSection()
@@ -119,7 +119,7 @@ private struct RelayPathsSection: View {
         } header: {
             Text("Path")
         } footer: {
-            Text("Paths are measured before each connection. Automatic uses the fastest that answers; a chosen path is used while it answers.")
+            Text("Automatic uses the fastest path that answers.")
         }
     }
 

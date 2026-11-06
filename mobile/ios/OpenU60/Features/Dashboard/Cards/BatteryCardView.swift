@@ -44,13 +44,7 @@ struct BatteryDetailSheet: View {
                             if let limit = battery.usbPower.outputLimitWatts {
                                 numericRow("Negotiated output limit", icon: "bolt", value: limit, decimals: 1, unit: " W")
                             }
-                            Text("The router reports its USB power contract, but not the actual output current.")
-                                .font(.caption).foregroundStyle(.secondary)
                         }
-                        Text("Remaining charge uses the fuel gauge percentage and full charge capacity. Runtime uses recent average battery current and changes with network load and USB charging.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Text("Battery draw includes the router, conversion losses and connected USB devices. USB input includes battery charging.")
-                            .font(.caption).foregroundStyle(.secondary)
                     }
                     ChargeLimitSection(viewModel: chargeControl)
                     NavigationLink("Battery & power") { PowerSettingsView(viewModel: chargeControl) }

@@ -365,7 +365,7 @@ private struct WiFiAdvancedView: View {
                     Toggle("Use a fixed IPv4 TTL", isOn: $model.fixedTTL)
                     if model.fixedTTL { TextField("TTL (1–255)", text: $model.ttl).keyboardType(.numberPad) }
                 } header: { Text("Device camouflage") }
-                footer: { Text("NAT shares one upstream connection. To clone a device's Wi-Fi identity, use its MAC on that upstream network and disconnect that device there first.") }
+                footer: { Text("To reuse a device’s access on the upstream network, use its MAC and disconnect that device first.") }
                 if let error = model.error { Section { Text(error).foregroundStyle(.red) } }
             }
             .navigationTitle("Advanced")

@@ -80,7 +80,7 @@ struct USBPowerReserveSettings: View {
                         .accessibilityIdentifier("usb-reserve-runtime")
                     }
                 } footer: {
-                    Text("USB output stops when either reserve is reached. The router enforces these limits even when this App is closed. Output stays off until you turn it on again.")
+                    Text("Output stops at either reserve, even with the app closed, and stays off until you turn it on.")
                 }
                 if keepRuntime {
                     Section {
@@ -89,11 +89,11 @@ struct USBPowerReserveSettings: View {
                             LabeledContent("Measured router load", value: String(format: "%.1f W", load))
                         }
                         if viewModel.powerReserve?.baselineReady != true {
-                            Text("After saving, leave USB output off for at least 10 seconds to measure the router's own load.")
+                            Text("Leave USB output off for 10 seconds after saving to measure the router’s load.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                     } header: { Text("Router-only estimate") } footer: {
-                        Text("Runtime is estimated from load measured before USB output starts. Network activity can change it. Output cannot start, or stops, if a reliable estimate is unavailable.")
+                        Text("Output can’t run without a reliable estimate.")
                     }
                 }
                 if let stop = viewModel.powerReserve?.stopText {

@@ -56,9 +56,7 @@ struct ChargeLimitSection: View {
             }
         } footer: {
             if viewModel.chargeLimitEnabled {
-                Text("Charging stops at \(viewModel.chargeLimit)% and resumes at \(viewModel.chargeLimit - viewModel.hysteresis)%.\n\nThe resume gap prevents the charger from rapidly switching on and off. A smaller gap (e.g. 2%) keeps the battery closer to your target but toggles the charger more often. A larger gap (e.g. 10%) means fewer charge cycles but the battery level will swing more.\n\nDefault: 5% — good balance for most users.")
-            } else {
-                Text("Stops charging when battery reaches the set level. Extends battery lifespan.")
+                Text("Charging stops at \(viewModel.chargeLimit)% and resumes at \(viewModel.chargeLimit - viewModel.hysteresis)%.")
             }
         }
     }

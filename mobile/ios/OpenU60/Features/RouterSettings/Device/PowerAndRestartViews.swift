@@ -18,7 +18,7 @@ struct PowerSettingsView: View {
                 ))
                     .disabled(viewModel.isLoading)
             } footer: {
-                Text("Restricts data communication speed to reduce consumption and extend battery life.")
+                Text("Limits data speed to save battery.")
             }
 
             Section {
@@ -31,7 +31,7 @@ struct PowerSettingsView: View {
                 ))
                     .disabled(viewModel.isLoading)
             } footer: {
-                Text("When enabled, powering off suspends to RAM for near-instant boot. Disabling uses full shutdown (saves battery when off).")
+                Text("Powering off suspends instead of shutting down: starts almost instantly, but uses battery while off.")
             }
 
             Section {
@@ -62,7 +62,7 @@ struct PowerSettingsView: View {
                     .disabled(viewModel.isLoading)
                 }
             } footer: {
-                Text("Automatically enters low-power sleep when no WiFi clients are connected and the idle timeout expires. Press the power button to wake.")
+                Text("Sleeps when no Wi-Fi devices are connected for the idle timeout. Press the power button to wake.")
             }
 
         }
@@ -90,7 +90,7 @@ struct RestartResetView: View {
                 }
                 .disabled(viewModel.isLoading)
             } footer: {
-                Text("This will erase all settings and restore factory defaults. This cannot be undone.")
+                Text("Erases all settings. This can’t be undone.")
             }
         }
         .task { await viewModel.refresh() }

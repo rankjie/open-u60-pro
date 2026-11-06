@@ -171,7 +171,7 @@ private struct UnattributedRow: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Unattributed")
                 .font(.body.weight(.medium))
-            Text("Cellular traffic forwarded by the modem's hardware path is not visible per device.")
+            Text("Forwarded in modem hardware, so not counted per device.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack(spacing: 10) {

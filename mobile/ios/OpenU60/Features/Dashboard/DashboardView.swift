@@ -174,8 +174,6 @@ struct DashboardView: View {
                             if let trafficUsageVM {
                                 TrafficUsageCard(viewModel: trafficUsageVM, cellularRate: freshModemRate)
                             }
-                            Text("These speeds show current cellular traffic across all connected devices. A speed test reports throughput over its test period; the live numbers change throughout that period.")
-                                .font(.subheadline).foregroundStyle(.secondary)
                         } else {
                             WiFiCardScope(viewModel: viewModel, internetModel: internetModel,
                                           showWiFiShare: $showWiFiShare)
@@ -560,10 +558,6 @@ private struct RouterConnectionDetail: View {
             }
             Section {
                 RestartRouterButton(viewModel: deviceControl)
-            }
-            Section {
-                Text("The app prefers the local network, then an encrypted P2P connection. If direct connectivity is unavailable, it automatically uses your server relay.")
-                    .font(.footnote).foregroundStyle(.secondary)
             }
         }
         .navigationTitle("Connection details")
