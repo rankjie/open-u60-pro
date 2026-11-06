@@ -6,7 +6,6 @@ final class DeviceControlViewModel {
     var isLoading: Bool = false
     var message: String?
     var messageIsError: Bool = false
-    var showRebootConfirm: Bool = false
     var showFactoryResetConfirm: Bool = false
     var chargeLimitEnabled: Bool = false
     var chargeLimit: Int = 100

@@ -3,6 +3,7 @@ import SwiftUI
 struct BatteryDetailSheet: View {
     let battery: BatteryStatus
     let updatedAt: Date?
+    let chargeControl: DeviceControlViewModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -51,9 +52,12 @@ struct BatteryDetailSheet: View {
                         Text("Battery draw includes the router, conversion losses and connected USB devices. USB input includes battery charging.")
                             .font(.caption).foregroundStyle(.secondary)
                     }
+                    ChargeLimitSection(viewModel: chargeControl)
                 }
             }
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .operationStatus(message: chargeControl.message, isError: chargeControl.messageIsError, isLoading: chargeControl.isLoading)
+            .task { await chargeControl.refresh() }
             .navigationTitle("Battery Details")
             .navigationBarTitleDisplayMode(.inline)
         }

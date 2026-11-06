@@ -156,8 +156,18 @@ private struct CellularInternetSections: View {
         }
         .accessibilityIdentifier("internet-cellular-overview")
         Section {
-            NavigationLink { MobileNetworkView(viewModel: mobile) } label: {
+            Toggle(isOn: Binding(
+                get: { mobile.selectedDataEnabled },
+                set: { enabled in
+                    mobile.selectedDataEnabled = enabled
+                    Task { await mobile.setMobileData(enabled: enabled) }
+                }
+            )) {
                 Label("Mobile data", systemImage: "cellularbars")
+            }
+            .disabled(mobile.isLoading || mobile.airplaneModeEnabled)
+            NavigationLink { MobileNetworkView(viewModel: mobile) } label: {
+                Label("Roaming & airplane mode", systemImage: "airplane")
             }
             NavigationLink {
                 PushedModelHost(NetworkModeViewModel(client: client, authManager: authManager)) {

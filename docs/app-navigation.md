@@ -38,6 +38,9 @@ password returns to the login screen.
 The USB phone-charging switch stays in a small strip above the cards, only when
 USB is connected. Signal Live Activity controls live inside signal details. Wi-Fi
 sharing has an explicit button instead of an invisible card-wide tap target.
+Frequent actions sit on the Home sheets they belong to: Wi-Fi & devices links to the
+hotspot name and password, Live traffic to the speed test, the battery sheet holds the
+charge limit, and connection details offer Reboot behind the router password.
 Wi-Fi & devices labels each band by its current role: Upstream shows the selected
 network and connection state, Hotspot shows the broadcast network, and unused
 bands show Disabled. Home and its detail sheets share one internet-status poller.
@@ -45,7 +48,8 @@ The Internet card shows SIM Hotspot or Wi-Fi Repeater beside its heading. The
 Internet sheet omits a page title and follows the selected source. SIM Hotspot
 shows carrier, the SIM-provided phone number (or an explicit not-stored state),
 and cellular connection state, with
-links to mobile data, network mode, APN and SIM settings. It does not scan Wi-Fi.
+a mobile data switch and links to roaming & airplane mode, network mode, APN and SIM
+settings. It does not scan Wi-Fi.
 The phone-number row opens an editor from both Internet and SIM settings. Manual
 numbers are saved on U60 by ICCID in `/data/openu60-sim/phone-numbers.json` and
 shared by all connected phones. `PUT /api/sim/phone-number` takes `iccid` and
@@ -57,6 +61,7 @@ mode starts with the upstream → U60 → hotspot diagram, then the selected ban
 and network list. Accessibility text sizes use a vertical path.
 
 Settings groups device networking, cellular/SIM, security, and system controls.
+Power & system → Restart & power lists Reboot first and Factory Reset last.
 Hub rows show the last known state (connected devices, network type, battery,
 unread messages, connection route) without issuing requests of their own; opening
 Settings before Home has polled triggers one batched refresh. Settings screens

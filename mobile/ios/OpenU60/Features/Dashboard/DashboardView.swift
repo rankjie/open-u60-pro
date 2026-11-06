@@ -116,8 +116,11 @@ struct DashboardView: View {
         switch selected {
         case .routerConnection:
             NavigationStack {
-                RouterConnectionDetail(client: client, internetModel: internetModel,
-                    connectionLabel: connectionLabel, connectionDescription: connectionDescription)
+                PushedModelHost(DeviceControlViewModel(client: client, authManager: authManager)) { control in
+                    RouterConnectionDetail(client: client, internetModel: internetModel,
+                        connectionLabel: connectionLabel, connectionDescription: connectionDescription,
+                        deviceControl: control)
+                }
             }
         case .internet:
             NavigationStack {
@@ -125,7 +128,7 @@ struct DashboardView: View {
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { detail = nil } } }
             }
         case .battery:
-            BatteryDetailScope(viewModel: viewModel)
+            BatteryDetailScope(viewModel: viewModel, client: client, authManager: authManager)
         case .health:
             NavigationStack {
                 ScrollView {
@@ -159,6 +162,15 @@ struct DashboardView: View {
                     VStack(spacing: 12) {
                         if selected == .traffic {
                             CellularCardScope(viewModel: viewModel)
+                            NavigationLink {
+                                PushedModelHost(SpeedTestViewModel(client: client, authManager: authManager)) {
+                                    SpeedTestView(viewModel: $0)
+                                }
+                            } label: {
+                                Label("Run speed test", systemImage: "gauge.with.needle")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .glassButtonStyle()
                             if let trafficUsageVM {
                                 TrafficUsageCard(viewModel: trafficUsageVM, cellularRate: freshModemRate)
                             }
@@ -167,6 +179,15 @@ struct DashboardView: View {
                         } else {
                             WiFiCardScope(viewModel: viewModel, internetModel: internetModel,
                                           showWiFiShare: $showWiFiShare)
+                            NavigationLink {
+                                PushedModelHost(WiFiSettingsViewModel(client: client, authManager: authManager)) {
+                                    WiFiSettingsView(viewModel: $0)
+                                }
+                            } label: {
+                                Label("Hotspot name & password", systemImage: "slider.horizontal.3")
+                                    .frame(maxWidth: .infinity)
+                            }
+                            .glassButtonStyle()
                             if showWiFiShare {
                                 WiFiShareCardScope(viewModel: viewModel, client: client,
                                     authManager: authManager, isExpanded: $showWiFiShare)
@@ -350,9 +371,13 @@ private struct DevicesCardScope: View {
 
 private struct BatteryDetailScope: View {
     let viewModel: DashboardViewModel
+    let client: AgentClient
+    let authManager: AuthManager
 
     var body: some View {
-        BatteryDetailSheet(battery: viewModel.battery, updatedAt: viewModel.batteryUpdatedAt)
+        PushedModelHost(DeviceControlViewModel(client: client, authManager: authManager)) { control in
+            BatteryDetailSheet(battery: viewModel.battery, updatedAt: viewModel.batteryUpdatedAt, chargeControl: control)
+        }
     }
 }
 
@@ -485,6 +510,7 @@ private struct RouterConnectionDetail: View {
     let internetModel: WiFiInternetViewModel
     let connectionLabel: String
     let connectionDescription: String
+    let deviceControl: DeviceControlViewModel
     @Environment(RemoteCallingManager.self) private var remoteCalling
     @Environment(\.dismiss) private var dismiss
 
@@ -533,12 +559,16 @@ private struct RouterConnectionDetail: View {
                 }
             }
             Section {
+                RestartRouterButton(viewModel: deviceControl)
+            }
+            Section {
                 Text("The app prefers the local network, then an encrypted P2P connection. If direct connectivity is unavailable, it automatically uses your server relay.")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
         .navigationTitle("Connection details")
         .navigationBarTitleDisplayMode(.inline)
+        .operationStatus(message: deviceControl.message, isError: deviceControl.messageIsError, isLoading: deviceControl.isLoading)
         .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
     }
 }
