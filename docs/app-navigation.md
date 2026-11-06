@@ -129,6 +129,13 @@ settings have one shared destination from Settings and the contextual Messages
 menu. Messages always shows all storage locations together. Compose and message
 screens keep explicit keyboard dismissal and normal back/cancel navigation.
 
+The Messages & Calls widget (Home Screen sizes only) shows the newest threads with unread
+dots and day-fresh verification codes, and the newest calls with missed calls in red. It
+renders what the app last loaded: the app republishes whenever its inbox or call history
+changes, to a keychain item in the `com.beexio.openu60.shared` group, because the signing
+profiles carry no App Group. Rows open `openu60://messages/<thread>` or
+`openu60://calls/history`.
+
 History and Messages restore a persistent, router-UUID-scoped cache before any
 network request. Returning to either page reuses a successful refresh for 30
 seconds; pull-to-refresh and a new SMS notification bypass that window. Requests

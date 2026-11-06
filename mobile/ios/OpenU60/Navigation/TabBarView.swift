@@ -61,6 +61,8 @@ struct TabBarView: View {
                 .tag(Tab.settings)
         }
         .tabBarMinimizesOnScroll()
+        .background { RecentActivityPublisher(messages: smsVM, recordings: model.device.recordings) }
+        .onOpenURL(perform: open)
         .onChange(of: dashboardPollKey, initial: true) { _, key in
             if key.active {
                 dashboardVM.startPolling(interval: key.interval)
@@ -91,6 +93,23 @@ struct TabBarView: View {
         .onDisappear {
             dashboardVM.stopPolling()
             usbVM.stopPolling()
+        }
+    }
+
+    /// Links from the Recent Activity widget: `openu60://messages[/<conversation>]` and
+    /// `openu60://calls/history`.
+    private func open(_ url: URL) {
+        guard url.scheme == OpenU60Link.scheme else { return }
+        let path = url.pathComponents.filter { $0 != "/" }
+        switch url.host {
+        case "messages":
+            messagePath = path.first.map { [$0] } ?? []
+            selectedTab = .sms
+        case "calls":
+            callPath = path.first == "history" ? [.history] : []
+            selectedTab = .calls
+        default:
+            break
         }
     }
 

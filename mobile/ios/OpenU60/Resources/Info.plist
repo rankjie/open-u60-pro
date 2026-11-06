@@ -64,5 +64,18 @@
 	<true/>
 	<key>NSSupportsLiveActivitiesFrequentUpdates</key>
 	<true/>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.beexio.openu60</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>openu60</string>
+			</array>
+		</dict>
+	</array>
+	<key>OpenU60SharedKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(OPENU60_SHARED_KEYCHAIN_GROUP)</string>
 </dict>
 </plist>

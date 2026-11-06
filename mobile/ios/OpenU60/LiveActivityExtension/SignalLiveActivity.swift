@@ -4,7 +4,10 @@ import WidgetKit
 
 @main
 struct SignalWidgetBundle: WidgetBundle {
-    var body: some Widget { SignalLiveActivity() }
+    var body: some Widget {
+        SignalLiveActivity()
+        RecentActivityWidget()
+    }
 }
 
 struct SignalLiveActivity: Widget {

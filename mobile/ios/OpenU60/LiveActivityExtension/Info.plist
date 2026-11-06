@@ -23,5 +23,7 @@
 		<key>NSExtensionPointIdentifier</key>
 		<string>com.apple.widgetkit-extension</string>
 	</dict>
+	<key>OpenU60SharedKeychainGroup</key>
+	<string>$(AppIdentifierPrefix)$(OPENU60_SHARED_KEYCHAIN_GROUP)</string>
 </dict>
 </plist>
