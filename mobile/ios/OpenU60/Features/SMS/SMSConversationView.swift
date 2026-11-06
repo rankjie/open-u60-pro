@@ -81,7 +81,7 @@ struct SMSConversationView: View {
                     }
                 }
             }
-            .background(.bar)
+            .legacyBarBackground()
         }
         .navigationTitle(conversation.displayName)
         .scrollDismissesKeyboard(.interactively)

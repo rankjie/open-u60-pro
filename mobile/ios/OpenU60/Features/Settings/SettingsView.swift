@@ -125,7 +125,7 @@ struct SettingsView: View {
                         gatewayFieldFocused = false
                         Task { await viewModel.autoDetectGateway() }
                     }
-                    .buttonStyle(.bordered)
+                    .glassButtonStyle()
                     .font(.caption)
                     .disabled(viewModel.isDetectingGateway)
                     if viewModel.isDetectingGateway {
@@ -220,7 +220,7 @@ struct SettingsView: View {
             .font(.subheadline.weight(.medium))
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(Color(.systemBackground).opacity(0.85), in: RoundedRectangle(cornerRadius: 10))
+            .glassSurface(Capsule())
             .transition(.move(edge: .top).combined(with: .opacity))
             .task {
                 try? await Task.sleep(for: .seconds(1.5))

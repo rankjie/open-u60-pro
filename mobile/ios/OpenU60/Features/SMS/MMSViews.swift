@@ -60,7 +60,7 @@ struct MMSCard: View {
                     Text(mms.status == .failed ? "Try Again" : "Download\(sizeText.map { " · \($0)" } ?? "")")
                         .font(.footnote.weight(.semibold))
                 }
-                .buttonStyle(.borderedProminent)
+                .glassProminentButtonStyle()
                 .controlSize(.small)
                 .disabled(starting)
             }

@@ -410,8 +410,8 @@ private struct SIMAlertBanner: View {
         }
         .accessibilityElement(children: .combine)
         .padding(12)
-        .background(config.color.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(config.color.opacity(0.3), lineWidth: 1))
+        .background(config.color.opacity(0.1), in: .rect(cornerRadius: Design.corner, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Design.corner, style: .continuous).strokeBorder(config.color.opacity(0.3), lineWidth: 1))
     }
 }
 

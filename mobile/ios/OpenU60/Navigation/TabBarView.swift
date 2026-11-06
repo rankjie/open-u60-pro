@@ -60,6 +60,7 @@ struct TabBarView: View {
                 }
                 .tag(Tab.settings)
         }
+        .tabBarMinimizesOnScroll()
         .onChange(of: dashboardPollKey, initial: true) { _, key in
             if key.active {
                 dashboardVM.startPolling(interval: key.interval)

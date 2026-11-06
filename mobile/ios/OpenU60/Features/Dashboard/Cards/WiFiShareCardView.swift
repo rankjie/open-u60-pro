@@ -89,22 +89,13 @@ struct WiFiShareCardView: View {
                     } else {
                         let tabs = availableTabs
                         if tabs.count > 1 {
-                            HStack(spacing: 12) {
+                            Picker("Network", selection: $selectedTab) {
                                 ForEach(tabs, id: \.self) { tab in
-                                    Button {
-                                        showPassword = false
-                                        selectedTab = tab
-                                    } label: {
-                                        Text(tab.rawValue)
-                                            .font(.subheadline.weight(.medium))
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.vertical, 8)
-                                            .background(selectedTab == tab ? Color.accentColor : Color(.secondarySystemFill))
-                                            .foregroundStyle(selectedTab == tab ? .white : .primary)
-                                            .clipShape(Capsule())
-                                    }
+                                    Text(tab.rawValue).tag(tab)
                                 }
                             }
+                            .pickerStyle(.segmented)
+                            .onChange(of: selectedTab) { showPassword = false }
                         }
 
                         VStack(spacing: 12) {

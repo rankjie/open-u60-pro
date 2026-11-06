@@ -47,7 +47,7 @@ struct DeviceConnectView: View {
         .navigationBarTitleDisplayMode(.inline)
         .keyboardDismissal()
         .disabled(busy)
-        .overlay { if busy { ProgressView("Connecting…").padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius:12)) } }
+        .overlay { if busy { ProgressView("Connecting…").padding().glassSurface(RoundedRectangle(cornerRadius: Design.corner, style: .continuous)) } }
         .sheet(isPresented: $scanner, onDismiss: acceptScan) {
             NavigationStack {
                 QRCodeScanner(kind: .deviceConnection) { value in scannedCode = value; scanner = false }

@@ -12,7 +12,7 @@ struct CardView<Content: View>: View {
     var body: some View {
         content
             .padding(padding)
-            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+            .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: Design.corner, style: .continuous))
     }
 }
 

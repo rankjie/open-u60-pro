@@ -53,27 +53,30 @@ struct ATTerminalView: View {
 
             // Quick-insert chips
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(quickCommands, id: \.cmd) { item in
-                        Button {
-                            viewModel.insertCommand(item.cmd)
-                        } label: {
-                            VStack(spacing: 2) {
-                                Text(item.cmd)
-                                    .font(.caption.monospaced())
-                                Text(item.label)
-                                    .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                GlassGroup(spacing: 8) {
+                    HStack(spacing: 8) {
+                        ForEach(quickCommands, id: \.cmd) { item in
+                            Button {
+                                viewModel.insertCommand(item.cmd)
+                            } label: {
+                                VStack(spacing: 2) {
+                                    Text(item.cmd)
+                                        .font(.caption.monospaced())
+                                    Text(item.label)
+                                        .font(.caption2)
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .contentShape(Capsule())
+                                .glassSurface(Capsule(), interactive: true)
                             }
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(.fill.tertiary)
-                            .clipShape(Capsule())
+                            .buttonStyle(.plain)
                         }
-                        .buttonStyle(.plain)
                     }
+                    .padding(.horizontal)
+                    .padding(.vertical, 2)
                 }
-                .padding(.horizontal)
             }
             .padding(.bottom, 8)
 
@@ -120,8 +123,11 @@ struct ATTerminalView: View {
 
                 HStack(spacing: 8) {
                     TextField("AT command...", text: $viewModel.currentCommand)
-                        .textFieldStyle(.roundedBorder)
+                        .textFieldStyle(.plain)
                         .font(.body.monospaced())
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 10)
+                        .glassSurface(Capsule(), interactive: true)
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled()
                         .submitLabel(.send)
@@ -137,7 +143,9 @@ struct ATTerminalView: View {
                             Image(systemName: "paperplane.fill")
                         }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.circle)
+                    .controlSize(.large)
+                    .glassProminentButtonStyle()
                     .accessibilityLabel("Send command")
                     .disabled(viewModel.currentCommand.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || viewModel.isLoading)
                 }

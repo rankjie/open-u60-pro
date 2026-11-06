@@ -27,8 +27,11 @@ struct LoginView: View {
 
                 VStack(spacing: 16) {
                     SecureField("Router Password", text: $viewModel.password)
-                        .textFieldStyle(.roundedBorder)
+                        .textFieldStyle(.plain)
                         .textContentType(.password)
+                        .padding(.horizontal, 18)
+                        .frame(height: 50)
+                        .glassSurface(Capsule(), interactive: true)
                         .submitLabel(.go)
                         .onSubmit {
                             Task { await viewModel.login() }
@@ -56,9 +59,11 @@ struct LoginView: View {
                             }
                         }
                         .frame(maxWidth: .infinity)
-                        .frame(height: 44)
+                        .frame(height: 36)
                     }
-                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    .buttonBorderShape(.capsule)
+                    .glassProminentButtonStyle()
                     .disabled(viewModel.password.isEmpty || viewModel.isLoading)
                 }
                 .padding(.horizontal, 32)

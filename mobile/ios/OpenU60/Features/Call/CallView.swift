@@ -88,11 +88,7 @@ struct CallView: View {
             Button {
                 Task { await viewModel.dial() }
             } label: {
-                Image(systemName: "phone.fill")
-                    .font(.title)
-                    .foregroundStyle(.white)
-                    .frame(width: 72, height: 72)
-                    .background(.green, in: Circle())
+                CallActionIcon(systemName: "phone.fill", tint: .green)
             }
             .accessibilityLabel("Call")
             .disabled(viewModel.phoneNumber.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -161,9 +157,9 @@ struct CallView: View {
             VStack(spacing: 6) {
                 Image(systemName: icon)
                     .font(.title2)
-                    .frame(width: 56, height: 56)
-                    .background(isActive ? AnyShapeStyle(.white) : AnyShapeStyle(.fill.tertiary), in: Circle())
                     .foregroundStyle(isActive ? AnyShapeStyle(.black) : AnyShapeStyle(.primary))
+                    .frame(width: 56, height: 56)
+                    .glassSurface(Circle(), interactive: true, tint: isActive ? .white : nil)
                 Text(label)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -190,11 +186,7 @@ struct CallView: View {
                 Button {
                     Task { await viewModel.hangup() }
                 } label: {
-                    Image(systemName: "phone.down.fill")
-                        .font(.title)
-                        .foregroundStyle(.white)
-                        .frame(width: 72, height: 72)
-                        .background(.red, in: Circle())
+                    CallActionIcon(systemName: "phone.down.fill", tint: .red)
                 }
                 .accessibilityLabel("Decline")
 
@@ -202,11 +194,7 @@ struct CallView: View {
                 Button {
                     Task { await viewModel.answer() }
                 } label: {
-                    Image(systemName: "phone.fill")
-                        .font(.title)
-                        .foregroundStyle(.white)
-                        .frame(width: 72, height: 72)
-                        .background(.green, in: Circle())
+                    CallActionIcon(systemName: "phone.fill", tint: .green)
                 }
                 .accessibilityLabel("Answer")
             }
@@ -220,11 +208,7 @@ struct CallView: View {
         Button {
             Task { await viewModel.hangup() }
         } label: {
-            Image(systemName: "phone.down.fill")
-                .font(.title)
-                .foregroundStyle(.white)
-                .frame(width: 72, height: 72)
-                .background(.red, in: Circle())
+            CallActionIcon(systemName: "phone.down.fill", tint: .red)
         }
         .accessibilityLabel("End call")
         .padding(.bottom, 40)
@@ -237,5 +221,19 @@ struct CallView: View {
         let minutes = total / 60
         let seconds = total % 60
         return String(format: "%d:%02d", minutes, seconds)
+    }
+}
+
+private struct CallActionIcon: View {
+    let systemName: String
+    let tint: Color
+
+    var body: some View {
+        Image(systemName: systemName)
+            .font(.title)
+            .foregroundStyle(.white)
+            .frame(width: 72, height: 72)
+            .contentShape(Circle())
+            .glassSurface(Circle(), interactive: true, tint: tint)
     }
 }

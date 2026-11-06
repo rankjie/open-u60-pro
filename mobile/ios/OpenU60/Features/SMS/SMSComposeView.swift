@@ -66,7 +66,7 @@ struct SMSComposeView: View {
                     .disabled(viewModel.isSending)
                 }
                 .padding(.top, 4)
-                .background(.bar)
+                .legacyBarBackground()
             }
             .navigationTitle("New Message")
             .scrollDismissesKeyboard(.interactively)
@@ -131,8 +131,7 @@ struct SMSInputBar: View {
             }
             .frame(width: 44, height: 44)
         }
-        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 24))
-        .overlay { RoundedRectangle(cornerRadius: 24).strokeBorder(Color(.separator), lineWidth: 0.5) }
+        .glassSurface(RoundedRectangle(cornerRadius: 24, style: .continuous), interactive: true)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
     }

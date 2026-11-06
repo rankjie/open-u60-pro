@@ -79,10 +79,10 @@ struct RouterESimAddView: View {
             CardView(padding: 16) {
                 VStack(spacing: 12) {
                     Button { scanner = true } label: { Label("Scan QR code", systemImage: "camera.fill").frame(maxWidth: .infinity, minHeight: 30) }
-                        .buttonStyle(.borderedProminent).tint(.teal)
+                        .glassProminentButtonStyle().tint(.teal)
                     PhotosPicker(selection: $photo, matching: .images) {
                         Label(readingPhoto ? "Reading photo…" : "Choose QR from Photos", systemImage: "photo").frame(maxWidth: .infinity, minHeight: 30)
-                    }.buttonStyle(.bordered).disabled(readingPhoto)
+                    }.glassButtonStyle().disabled(readingPhoto)
                     Button { manual = true } label: { Label("Enter code manually", systemImage: "keyboard").frame(maxWidth: .infinity, minHeight: 30) }.buttonStyle(.borderless)
                 }
             }
@@ -106,7 +106,7 @@ struct RouterESimAddView: View {
                                 inputError = "Enter the confirmation code from your operator (up to 64 characters)."; return
                             }
                             Task { await viewModel.startDownload(code: parsed.value, confirmationCode: confirmationCode) }
-                        }.buttonStyle(.borderedProminent).tint(.teal)
+                        }.glassProminentButtonStyle().tint(.teal)
                             .disabled(code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || viewModel.blocksSwitching || readingPhoto)
                     }
                 }
@@ -140,18 +140,18 @@ struct RouterESimAddView: View {
                     Text("Install \(viewModel.download.displayName)?").font(.headline)
                     if let name = viewModel.download.name, name != viewModel.download.displayName { Text(name).font(.subheadline).foregroundStyle(.secondary) }
                     Text("The profile will be installed on your router’s eSIM and stay inactive until you switch to it. Confirm within 2 minutes.").font(.subheadline).foregroundStyle(.secondary)
-                    Button("Install profile") { Task { await viewModel.confirmDownload() } }.buttonStyle(.borderedProminent).tint(.teal).disabled(viewModel.operationInFlight)
+                    Button("Install profile") { Task { await viewModel.confirmDownload() } }.glassProminentButtonStyle().tint(.teal).disabled(viewModel.operationInFlight)
                 } else if viewModel.download.state == "done" {
                     Text("Added to your router. Your current profile is still active.").font(.subheadline).foregroundStyle(.secondary)
                     if let profile = viewModel.profiles.first(where: { $0.iccid == viewModel.download.iccid }), profile.canEnable {
-                        Button("Switch to it now") { switchAfterDismiss(profile); clearSecrets(); dismiss() }.buttonStyle(.borderedProminent).tint(.teal).disabled(viewModel.blocksSwitching)
+                        Button("Switch to it now") { switchAfterDismiss(profile); clearSecrets(); dismiss() }.glassProminentButtonStyle().tint(.teal).disabled(viewModel.blocksSwitching)
                     } else {
                         Button("Refresh profiles") { Task { await viewModel.refresh() } }.disabled(viewModel.blocksSwitching)
                     }
-                    Button("Later") { clearSecrets(); dismiss() }.buttonStyle(.bordered)
+                    Button("Later") { clearSecrets(); dismiss() }.glassButtonStyle()
                 } else if viewModel.download.state == "failed" {
                     Text(viewModel.download.error ?? "The operator couldn’t add this profile.").font(.subheadline).textSelection(.enabled)
-                    Button("Try again") { viewModel.resetDownloadResult(); manual = true }.buttonStyle(.borderedProminent)
+                    Button("Try again") { viewModel.resetDownloadResult(); manual = true }.glassProminentButtonStyle()
                 } else {
                     Text(viewModel.download.step == "es10b_load_bound_profile_package" ? "Keep the router powered on. Installation can’t be cancelled at this stage." : "Keep your router connected to the internet. You can close this screen and return to check progress.").font(.subheadline).foregroundStyle(.secondary)
                 }
@@ -160,7 +160,7 @@ struct RouterESimAddView: View {
                     Button("Check status") { Task { await viewModel.retryDownloadStatus() } }.disabled(viewModel.operationInFlight)
                 }
                 if viewModel.download.canCancel {
-                    Button("Cancel download", role: .destructive) { Task { await viewModel.cancelDownload() } }.buttonStyle(.bordered).disabled(viewModel.operationInFlight)
+                    Button("Cancel download", role: .destructive) { Task { await viewModel.cancelDownload() } }.glassButtonStyle().disabled(viewModel.operationInFlight)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
         }

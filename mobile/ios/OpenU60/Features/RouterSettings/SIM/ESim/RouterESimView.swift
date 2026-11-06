@@ -207,7 +207,7 @@ struct RouterESimView: View {
             }
             Button { viewModel.resetDownloadResult(); adding = true } label: {
                 Label("Add eSIM", systemImage: "plus.circle.fill").frame(maxWidth: .infinity, minHeight: 32)
-            }.buttonStyle(.bordered).disabled(viewModel.blocksSwitching)
+            }.glassButtonStyle().disabled(viewModel.blocksSwitching)
 
             VStack(alignment: .leading, spacing: 8) {
                 Label("Swipe left for profile options. Swipe right to switch.", systemImage: "hand.draw")
@@ -268,11 +268,11 @@ struct RouterESimView: View {
         CardView {
             VStack(spacing: 14) {
                 Image(systemName: "simcard.2").font(.largeTitle).foregroundStyle(.secondary)
-                    .padding(16).background(.secondary.opacity(0.08), in: .rect(cornerRadius: 16))
+                    .padding(16).background(.secondary.opacity(0.08), in: .rect(cornerRadius: Design.corner, style: .continuous))
                 Text("No profiles yet").font(.headline)
                 Text("Add one with the QR code from your operator.")
                     .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-                Button("Add eSIM") { viewModel.resetDownloadResult(); adding = true }.buttonStyle(.borderedProminent).tint(Color.eSimAccent).disabled(viewModel.blocksSwitching)
+                Button("Add eSIM") { viewModel.resetDownloadResult(); adding = true }.glassProminentButtonStyle().tint(Color.eSimAccent).disabled(viewModel.blocksSwitching)
             }
             .frame(maxWidth: .infinity).padding(.vertical, 18)
         }
@@ -311,8 +311,8 @@ private struct ESimProfileCard: View {
             .disabled(!canSwitch).accessibilityLabel("Options for \(profile.displayName)")
             .padding(.trailing, 6)
         }
-        .background(profile.isEnabled ? Color.eSimAccent.opacity(0.08) : Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 16))
-        .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(profile.isEnabled ? Color.eSimAccent.opacity(0.35) : Color.primary.opacity(0.07), lineWidth: 1) }
+        .background(profile.isEnabled ? Color.eSimAccent.opacity(0.08) : Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: Design.corner, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: Design.corner, style: .continuous).strokeBorder(profile.isEnabled ? Color.eSimAccent.opacity(0.35) : Color.primary.opacity(0.07), lineWidth: 1) }
     }
 
     private var content: some View {
@@ -488,7 +488,7 @@ private struct ESimConnectionCard: View {
                     Label("Wi-Fi stays connected · Usually 15–45 seconds", systemImage: "wifi")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                if needsAttention { Button("Check again", action: checkConnection).buttonStyle(.bordered) }
+                if needsAttention { Button("Check again", action: checkConnection).glassButtonStyle() }
             }
         }
         .accessibilityElement(children: .contain)
@@ -543,7 +543,7 @@ private struct ESimMessageCard: View {
                     Text(message).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
                     if let guidance { Text(guidance).font(.caption).foregroundStyle(.secondary) }
                     if isError && !housekeeping {
-                        Button("Reload profiles", action: retry).buttonStyle(.bordered).disabled(!canRetry)
+                        Button("Reload profiles", action: retry).glassButtonStyle().disabled(!canRetry)
                         Text("Reloading only reads the list. It doesn’t repeat your action.").font(.caption2).foregroundStyle(.secondary)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
@@ -562,7 +562,7 @@ private struct ESimListErrorCard: View {
         VStack(alignment: .leading, spacing: 10) {
             Label("Couldn’t refresh profiles", systemImage: "arrow.clockwise.circle").font(.subheadline.weight(.semibold))
             Text(text).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-            Button("Try again", action: retry).font(.caption.weight(.semibold)).buttonStyle(.bordered).disabled(!canRetry)
+            Button("Try again", action: retry).font(.caption.weight(.semibold)).glassButtonStyle().disabled(!canRetry)
         }
         .frame(maxWidth: .infinity, alignment: .leading).padding(14)
         .background(.orange.opacity(0.07), in: .rect(cornerRadius: 12))
@@ -592,7 +592,7 @@ private struct ESimReceiptsCard: View {
                         .font(.caption).foregroundStyle(.secondary).padding(.top, 6)
                 }.font(.caption)
                 Button(action: send) { Label(sending ? "Sending receipts…" : "Send now", systemImage: "arrow.up.circle") }
-                    .buttonStyle(.bordered).font(.caption.weight(.semibold)).disabled(!canSend || sending)
+                    .glassButtonStyle().font(.caption.weight(.semibold)).disabled(!canSend || sending)
             }
         }
     }

@@ -46,7 +46,7 @@ struct Tile<Content: View>: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: Design.corner))
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: .rect(cornerRadius: Design.corner, style: .continuous))
         .accessibilityElement(children: .combine)
     }
 }
@@ -185,8 +185,7 @@ struct OperationStatus: ViewModifier {
         .padding(.leading, 14)
         .padding(.vertical, 10)
         .padding(.trailing, 6)
-        .background(.regularMaterial, in: .rect(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder((isError ? Color.red : Color.green).opacity(0.25)))
+        .glassSurface(RoundedRectangle(cornerRadius: Design.corner, style: .continuous))
         .padding(.horizontal)
         .padding(.bottom, 8)
         .accessibilityElement(children: .combine)

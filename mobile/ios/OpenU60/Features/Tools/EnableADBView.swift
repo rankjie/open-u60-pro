@@ -47,7 +47,7 @@ struct EnableADBView: View {
                 .frame(maxWidth: .infinity)
                 .frame(height: 44)
             }
-            .buttonStyle(.borderedProminent)
+            .glassProminentButtonStyle()
             .padding(.horizontal, 40)
             .disabled(isLoading)
 

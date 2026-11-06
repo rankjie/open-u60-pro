@@ -61,8 +61,7 @@ struct RemoteCallingView: View {
                             .labelStyle(.titleAndIcon)
                             .font(.caption.weight(.medium))
                             .padding(.horizontal, 12).padding(.vertical, 7)
-                            .background(.regularMaterial, in: Capsule())
-                            .overlay { Capsule().strokeBorder(.quaternary, lineWidth: 0.5) }
+                            .glassSurface(Capsule(), interactive: true)
                             .frame(minHeight: 44)
                             .fixedSize(horizontal: true, vertical: false)
                     }
@@ -125,8 +124,7 @@ struct RemoteCallingView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(.regularMaterial, in: Capsule())
-            .overlay { Capsule().strokeBorder(.quaternary, lineWidth: 0.5) }
+            .glassSurface(Capsule(), interactive: true)
             .frame(minHeight: 44)
         }
         .buttonStyle(.plain)
@@ -417,7 +415,7 @@ struct RemoteCallingView: View {
             }
         }
         .disabled(busy)
-        .overlay { if busy { ProgressView().padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12)) } }
+        .loadingOverlay(busy)
         .confirmationDialog("Forget pairing on this iPhone?", isPresented: $confirmForget) {
             Button("Forget pairing", role: .destructive) { perform { try await manager.forgetPairing() } }
         }

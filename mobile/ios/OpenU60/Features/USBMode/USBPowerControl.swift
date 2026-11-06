@@ -36,7 +36,7 @@ struct USBPowerControl: View {
             }
         }
         .padding(.horizontal, 12).padding(.vertical, 4)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12))
+        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: Design.corner, style: .continuous))
         .sheet(isPresented: $showReserve) {
             NavigationStack { USBPowerReserveSettings(viewModel: viewModel, presented: true) }
         }

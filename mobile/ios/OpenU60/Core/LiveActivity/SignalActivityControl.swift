@@ -15,7 +15,7 @@ struct SignalActivityControl: View {
                         else { await manager.stop() }
                     }
                 }
-                .buttonStyle(.bordered)
+                .glassButtonStyle()
                 .disabled(manager.isBusy)
                 .accessibilityIdentifier("live-signal-toggle")
             }
@@ -41,7 +41,7 @@ struct SignalActivityControl: View {
             }
         }
         .padding()
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20))
+        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: Design.corner, style: .continuous))
         .task(id: manager.activity?.id) {
             guard manager.activity != nil else { return }
             while !Task.isCancelled {
