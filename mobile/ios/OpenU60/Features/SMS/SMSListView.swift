@@ -10,6 +10,10 @@ struct SMSListView: View {
     @Binding var messagePath: [String]
     @State private var showCompose = false
     @State private var searchText = ""
+    /// Codes first: reading a code is what Messages is opened for most.
+    @State private var tab: Tab = .codes
+
+    private enum Tab: Hashable { case codes, all }
 
 
     /// Reference point every row's relative timestamp is measured from.
@@ -60,40 +64,24 @@ struct SMSListView: View {
     }
 
     private var inbox: some View {
-        // Selection drives the split view only; on a phone a selection binding would swallow
-        // the row tap instead of pushing the conversation.
-        List(selection: horizontalSizeClass == .regular ? selection : nil) {
-            if let error = viewModel.error {
-                Section {
-                    Text(error)
-                        .foregroundStyle(.red)
-                        .font(.caption)
-                }
-            }
-
-            Section {
-                // Only distinct known lines; old messages without a line snapshot do not count.
-                let showsLine = Set(viewModel.allMessages.compactMap { $0.line?.iccid }).count > 1
-                ForEach(filteredConversations) { conversation in
-                    NavigationLink(value: conversation.id) {
-                        SMSConversationRow(conversation: conversation, now: now, showsLine: showsLine)
-                    }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                        Button(role: .destructive) {
-                            Task { await viewModel.deleteConversation(conversation) }
-                        } label: {
-                            Label("Delete", systemImage: "trash")
-                        }
-                    }
-                    .listRowInsets(EdgeInsets(top: 10, leading: 8, bottom: 10, trailing: 16))
-                    .alignmentGuide(.listRowSeparatorLeading) { _ in 72 }
-                }
+        Group {
+            switch tab {
+            case .codes: codeList
+            case .all: threadList
             }
         }
-        .listStyle(.plain)
         .navigationTitle("Messages")
-        .navigationBarTitleDisplayMode(.large)
+        .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("Show", selection: $tab) {
+                    Text("Codes").tag(Tab.codes)
+                    Text("All").tag(Tab.all)
+                }
+                .pickerStyle(.segmented)
+                .fixedSize()
+                .accessibilityIdentifier("sms-tab")
+            }
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
                     NavigationLink {
@@ -132,8 +120,12 @@ struct SMSListView: View {
                     systemImage: "message",
                     description: Text("SMS messages will appear here")
                 )
-            } else if filteredConversations.isEmpty && !searchText.isEmpty {
-                ContentUnavailableView.search(text: searchText)
+            } else if tab == .all ? filteredConversations.isEmpty : codeEntries.isEmpty {
+                if searchText.isEmpty {
+                    ContentUnavailableView("No Codes", systemImage: "key")
+                } else {
+                    ContentUnavailableView.search(text: searchText)
+                }
             }
         }
         .sheet(isPresented: $showCompose) {
@@ -150,6 +142,73 @@ struct SMSListView: View {
             }
         }
     }
+
+    /// Selection drives the split view only; on a phone a selection binding would swallow
+    /// the row tap instead of pushing the conversation.
+    private var listSelection: Binding<String?>? { horizontalSizeClass == .regular ? selection : nil }
+
+    private var threadList: some View {
+        List(selection: listSelection) {
+            if let error = viewModel.error {
+                Section {
+                    Text(error)
+                        .foregroundStyle(.red)
+                        .font(.caption)
+                }
+            }
+
+            Section {
+                // Only distinct known lines; old messages without a line snapshot do not count.
+                let showsLine = Set(viewModel.allMessages.compactMap { $0.line?.iccid }).count > 1
+                ForEach(filteredConversations) { conversation in
+                    NavigationLink(value: conversation.id) {
+                        SMSConversationRow(conversation: conversation, now: now, showsLine: showsLine)
+                    }
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        Button(role: .destructive) {
+                            Task { await viewModel.deleteConversation(conversation) }
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
+                    }
+                    .listRowInsets(EdgeInsets(top: 10, leading: 8, bottom: 10, trailing: 16))
+                    .alignmentGuide(.listRowSeparatorLeading) { _ in 72 }
+                    .listRowBackground(conversation.unreadCount > 0 ? Color.blue.opacity(0.08) : nil)
+                }
+            }
+        }
+        .listStyle(.plain)
+        .animation(.default, value: filteredConversations.map(\.id))
+    }
+
+    private var codeEntries: [CodeEntry] {
+        CodeEntry.all(in: viewModel.allMessages, matching: searchText.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    private var codeList: some View {
+        List(selection: listSelection) {
+            if let error = viewModel.error {
+                Section { Text(error).foregroundStyle(.red).font(.caption) }
+            }
+            ForEach(CodePeriod.group(codeEntries, now: now)) { period in
+                Section(period.title) {
+                    ForEach(period.entries) { entry in
+                        NavigationLink(value: entry.conversationID) {
+                            CodeRow(entry: entry, showsDate: period.showsDate) {
+                                // Copying the code is reading the message.
+                                if entry.message.tag == .unread {
+                                    Task { await viewModel.markAsRead(ids: [entry.message.id]) }
+                                }
+                            }
+                        }
+                        .listRowBackground(entry.message.tag == .unread ? Color.blue.opacity(0.08) : nil)
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .animation(.default, value: codeEntries.map(\.id))
+    }
 }
 
 // MARK: - Conversation Row
@@ -164,7 +223,7 @@ private struct SMSConversationRow: View {
     var body: some View {
         let unread = conversation.unreadCount > 0
         let latest = conversation.messages.last
-        let code = latest.flatMap { $0.tag.isIncoming && now.timeIntervalSince($0.date) < 86400 ? SMSParser.verificationCode(in: $0.content) : nil }
+        let code = latest?.activeCode(at: now)?.code
         let brand = conversation.brand
         HStack(alignment: .top, spacing: 8) {
             Circle()

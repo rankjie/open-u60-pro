@@ -29,12 +29,15 @@ struct RecentActivityProvider: TimelineProvider {
         completion(context.isPreview ? placeholder(in: context) : entry(at: .now))
     }
 
-    /// The app reloads the timeline whenever it publishes. The midnight entry only moves
-    /// timestamps from times to dates and retires day-old codes.
+    /// The app reloads the timeline whenever it publishes. Later entries only retire expired
+    /// codes and, at midnight, move timestamps from times to dates.
     func getTimeline(in context: Context, completion: @escaping (Timeline<RecentActivityEntry>) -> Void) {
         let now = Date.now
+        let first = entry(at: now)
         let midnight = Calendar.current.startOfDay(for: now).addingTimeInterval(86_400)
-        completion(Timeline(entries: [entry(at: now)], policy: .after(midnight)))
+        let expiries = first.record?.activity.messages.compactMap(\.codeExpires).filter { $0 > now && $0 < midnight } ?? []
+        let entries = [first] + Set(expiries).sorted().map { RecentActivityEntry(date: $0, record: first.record, failure: first.failure) }
+        completion(Timeline(entries: entries, policy: .after(midnight)))
     }
 
     private func entry(at date: Date) -> RecentActivityEntry {
@@ -276,16 +279,17 @@ private struct Empty: View {
 
 private extension RecentActivity.Message {
     func freshCode(at now: Date) -> String? {
-        now.timeIntervalSince(date) < RecentActivityStore.codeLifetime ? code : nil
+        codeExpires.map { now < $0 } == true ? code : nil
     }
 }
 
 private extension RecentActivity {
     static let sample = RecentActivity(
         messages: [
-            .init(id: "10086", sender: "10086", preview: "您的验证码是 482913，5 分钟内有效。", date: .now, unread: true, code: "482913"),
-            .init(id: "13800138000", sender: "13800138000", preview: "晚上到了给我打电话", date: .now.addingTimeInterval(-3_600), unread: false, code: nil),
-            .init(id: "95588", sender: "95588", preview: "您尾号 1234 的账户消费 58.00 元", date: .now.addingTimeInterval(-90_000), unread: false, code: nil),
+            .init(id: "10086", sender: "10086", preview: "您的验证码是 482913，5 分钟内有效。", date: .now, unread: true, code: "482913",
+                  codeExpires: .now.addingTimeInterval(300)),
+            .init(id: "13800138000", sender: "13800138000", preview: "晚上到了给我打电话", date: .now.addingTimeInterval(-3_600), unread: false, code: nil, codeExpires: nil),
+            .init(id: "95588", sender: "95588", preview: "您尾号 1234 的账户消费 58.00 元", date: .now.addingTimeInterval(-90_000), unread: false, code: nil, codeExpires: nil),
         ],
         calls: [
             .init(id: UUID(), number: "13800138000", outcome: "Missed", incoming: true, missed: true, date: .now.addingTimeInterval(-600)),

@@ -13,6 +13,8 @@ struct RecentActivity: Codable, Equatable, Sendable {
         let unread: Bool
         /// A verification code in the latest incoming message, if it has one.
         let code: String?
+        /// When the code stops being shown: its stated lifetime, otherwise a day after arrival.
+        let codeExpires: Date?
     }
 
     struct Call: Codable, Equatable, Sendable, Identifiable {
@@ -40,8 +42,6 @@ struct RecentActivityRecord: Codable, Sendable {
 /// while the phone is locked.
 enum RecentActivityStore {
     static let widgetKind = "RecentActivity"
-    /// Codes older than this are no longer shown, matching the Messages list.
-    static let codeLifetime: TimeInterval = 86_400
 
     enum StoreError: LocalizedError {
         case missingAccessGroup

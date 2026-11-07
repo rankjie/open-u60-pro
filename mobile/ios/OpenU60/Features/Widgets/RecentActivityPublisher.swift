@@ -29,13 +29,15 @@ struct RecentActivityPublisher: View {
         return RecentActivity(
             messages: threads.map { thread in
                 let latest = thread.messages.last
+                let code = latest?.verificationCode
                 return .init(
                     id: thread.id,
                     sender: thread.displayName,
                     preview: thread.preview,
                     date: thread.latestTime,
                     unread: thread.unreadCount > 0,
-                    code: latest.flatMap { $0.tag.isIncoming ? SMSParser.verificationCode(in: $0.content) : nil }
+                    code: code?.code,
+                    codeExpires: code.flatMap { code in latest?.codeExpiry(code) }
                 )
             },
             calls: calls.map { call in

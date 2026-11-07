@@ -43,6 +43,16 @@ struct SMSParserTests {
             ("Your order 123456789 has shipped", nil),
             ("Meeting moved to 1530 tomorrow", nil),
             ("OTP 12.5034 is not a code", nil),
+            ("您尾号8888的验证码为123456", "123456"),
+            ("您尾号 6411 的卡验证码 302118，客服 95555", "302118"),
+            ("验证码 482913，有效期至 2026年11月6日", "482913"),
+            ("Your Microsoft security code is 123 456", "123456"),
+            ("验证码：A7K9Q2，请勿泄露", "A7K9Q2"),
+            ("Use code SAVE20 for 20% off", nil),
+            ("验证码已发送至 138-0013-8000", nil),
+            ("您于 2026-11-06 申请的验证码已失效", nil),
+            ("取件验证码 1000 元以下免检", nil),
+            ("【小红书】您的验证码是: 408988，1分钟内有效。请勿向他人泄漏。如非本人操作，可忽略本消息。", "408988"),
             ("", nil),
         ]
         let brands: [(String, String?)] = [
@@ -59,9 +69,37 @@ struct SMSParserTests {
             precondition(found == expected, "brand for \(text): \(found ?? "nil")")
         }
         for (text, expected) in codes {
-            let found = SMSParser.verificationCode(in: text)
+            let found = SMSParser.verificationCode(in: text)?.code
             precondition(found == expected, "verification code for \(text): \(found ?? "nil")")
         }
+        let validities: [(String, TimeInterval?)] = [
+            ("【小红书】您的验证码是: 408988，1分钟内有效。请勿向他人泄漏。", 60),
+            ("【招商银行】您的验证码为 482913，5分钟内有效。", 300),
+            ("验证码 771203，有效期为10分钟", 600),
+            ("您的验证码：1234，请在 30 分钟内完成验证", 1_800),
+            ("验证码 5521，2小时内使用有效", 7_200),
+            ("Your code is 739104. It expires in 15 minutes.", 900),
+            ("Your verification code is 1234, valid for 10 mins", 600),
+            ("Enter 482913 within 90 seconds", 90),
+            ("验证码 482913，请勿泄露", nil),
+        ]
+        for (text, expected) in validities {
+            let found = SMSParser.validity(in: text)
+            precondition(found == expected, "validity for \(text): \(found.map { "\($0)" } ?? "nil")")
+        }
+        let received = Date(timeIntervalSince1970: 1_000_000)
+        let timed = SMSMessage(id: 1, number: "106", content: "验证码 408988，1分钟内有效", date: received, tag: .unread,
+                               groupId: "", memStore: "nv")
+        precondition(timed.activeCode(at: received.addingTimeInterval(59))?.code == "408988", "A stated lifetime keeps the code")
+        precondition(timed.activeCode(at: received.addingTimeInterval(60)) == nil, "A stated lifetime retires the code")
+        let untimed = SMSMessage(id: 2, number: "106", content: "验证码 408988", date: received, tag: .read,
+                                 groupId: "", memStore: "nv")
+        precondition(untimed.activeCode(at: received.addingTimeInterval(86_399)) != nil, "Unstated lifetimes last a day")
+        precondition(untimed.activeCode(at: received.addingTimeInterval(86_400)) == nil, "Unstated lifetimes end after a day")
+        let sent = SMSMessage(id: 3, number: "106", content: "验证码 408988", date: received, tag: .sent,
+                              groupId: "", memStore: "nv")
+        precondition(sent.verificationCode == nil, "Outgoing messages carry no code to offer")
+        print("SMSParserTests: verification codes, stated lifetimes and expiry passed")
     }
 
     private static func message(_ body: String) -> SMSMessage {

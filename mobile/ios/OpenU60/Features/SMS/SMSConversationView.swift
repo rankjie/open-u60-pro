@@ -139,6 +139,8 @@ private struct SMSBubbleView: View {
             VStack(alignment: isOutgoing ? .trailing : .leading, spacing: 2) {
                 if let mms = message.mms {
                     MMSCard(mms: mms, viewModel: viewModel)
+                } else if let code = message.verificationCode {
+                    VerificationCodeCard(message: message, code: code)
                 } else {
                     Text(message.content)
                         .padding(.horizontal, 12)
@@ -146,9 +148,6 @@ private struct SMSBubbleView: View {
                         .background(isOutgoing ? Color.green : Color(.systemGray5), in: RoundedRectangle(cornerRadius: 18))
                         .foregroundStyle(isOutgoing ? .white : .primary)
                         .textSelection(.enabled)
-                }
-                if !isOutgoing, let code = SMSParser.verificationCode(in: message.content) {
-                    CodeChip(code: code).padding(.top, 2)
                 }
 
                 HStack(spacing: 4) {
@@ -176,5 +175,61 @@ private struct SMSBubbleView: View {
 
             if !isOutgoing { Spacer(minLength: 60) }
         }
+    }
+}
+
+// MARK: - Verification code
+
+/// An incoming message with a one-time code: the code large enough to read at a glance, one
+/// copy button, how long it stays valid, then the message itself.
+private struct VerificationCodeCard: View {
+    let message: SMSMessage
+    let code: VerificationCode
+
+    var body: some View {
+        CodeLifetimeReader(message: message, code: code) { expired in
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Label("Verification code", systemImage: "key.fill")
+                        .layoutPriority(1)
+                    Spacer(minLength: 8)
+                    CodeLifetimeLabel(message: message, code: code, expired: expired)
+                }
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.secondary)
+
+                HStack(alignment: .center, spacing: 12) {
+                    Text(code.code)
+                        .font(.system(size: 34, weight: .bold, design: .rounded).monospacedDigit())
+                        .tracking(2)
+                        .foregroundStyle(expired ? .secondary : .primary)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.6)
+                        .textSelection(.enabled)
+                        .accessibilityLabel(code.code.map(String.init).joined(separator: " "))
+                    Spacer(minLength: 0)
+                    CodeCopyButton(code: code.code, prominent: !expired)
+                }
+
+                Divider()
+
+                Text(highlightedContent)
+                    .font(.callout)
+                    .textSelection(.enabled)
+            }
+            .padding(14)
+            .frame(maxWidth: 420, alignment: .leading)
+            .background(Color(.systemGray5), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        }
+    }
+
+    /// The message with its code emphasised, so the source of the number is plain.
+    private var highlightedContent: AttributedString {
+        var text = AttributedString(message.content)
+        if let range = text.range(of: code.code) {
+            text[range].font = .callout.weight(.semibold)
+            text[range].foregroundColor = .accentColor
+        }
+        return text
     }
 }

@@ -86,3 +86,100 @@ extension SMSConversation {
         return text
     }
 }
+
+// MARK: - Verification code lifetime
+
+/// Supplies whether a code's stated lifetime has run out, redrawing once when it does.
+/// Codes without a stated lifetime are never called expired.
+struct CodeLifetimeReader<Content: View>: View {
+    let message: SMSMessage
+    let code: VerificationCode
+    @ViewBuilder let content: (_ expired: Bool) -> Content
+    @State private var expired: Bool
+
+    init(message: SMSMessage, code: VerificationCode, @ViewBuilder content: @escaping (_ expired: Bool) -> Content) {
+        self.message = message
+        self.code = code
+        self.content = content
+        _expired = State(initialValue: code.validity != nil && Date.now >= message.codeExpiry(code))
+    }
+
+    var body: some View {
+        let expiry = message.codeExpiry(code)
+        content(expired)
+            .task(id: expiry) {
+                guard code.validity != nil, !expired else { return }
+                try? await Task.sleep(for: .seconds(expiry.timeIntervalSinceNow))
+                if !Task.isCancelled { expired = true }
+            }
+    }
+}
+
+/// A self-updating countdown to a stated expiry, or "Expired"; nothing when the message states no lifetime.
+struct CodeLifetimeLabel: View {
+    let message: SMSMessage
+    let code: VerificationCode
+    let expired: Bool
+
+    var body: some View {
+        if code.validity != nil {
+            let expiry = message.codeExpiry(code)
+            if expired {
+                Text("Expired")
+            } else {
+                HStack(spacing: 3) {
+                    Image(systemName: "timer")
+                    Text(timerInterval: message.date...expiry, countsDown: true)
+                        .monospacedDigit()
+                        .fixedSize()
+                }
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(Text("Expires \(expiry, style: .relative)"))
+            }
+        }
+    }
+}
+
+/// Copies a code; prominent while the code is still usable.
+struct CodeCopyButton: View {
+    let code: String
+    let prominent: Bool
+    /// A round icon-only button, for rows.
+    var compact = false
+    var onCopy: () -> Void = {}
+    @State private var copied = false
+
+    var body: some View {
+        let button = Button {
+            UIPasteboard.general.string = code
+            copied = true
+            onCopy()
+            Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+        } label: {
+            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+                .labelStyle(CopyLabelStyle(compact: compact))
+                .contentTransition(.symbolEffect(.replace))
+                .font(.subheadline.weight(.semibold))
+        }
+        .buttonBorderShape(compact ? .circle : .capsule)
+        .sensoryFeedback(.success, trigger: copied) { _, new in new }
+        .accessibilityLabel(copied ? "Code copied" : "Copy code")
+        if prominent {
+            button.glassProminentButtonStyle()
+        } else {
+            button.glassButtonStyle()
+        }
+    }
+}
+
+private struct CopyLabelStyle: LabelStyle {
+    let compact: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        if compact {
+            configuration.icon.frame(width: 22, height: 22)
+        } else {
+            HStack(spacing: 6) { configuration.icon; configuration.title }
+        }
+    }
+}

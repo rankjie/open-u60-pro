@@ -278,8 +278,7 @@ struct LatestMessageTile: View {
         if let conversation = messages.conversations.first(where: { $0.unreadCount > 0 }) {
             TimelineView(.periodic(from: .now, by: 30)) { context in
                 let latest = conversation.messages.last
-                let code = latest.flatMap { $0.tag.isIncoming && context.date.timeIntervalSince($0.date) < 86400
-                    ? SMSParser.verificationCode(in: $0.content) : nil }
+                let code = latest?.activeCode(at: context.date)?.code
                 let unread = messages.unreadCount
                 Tile(title: "\(unread) unread", icon: "message.fill", tint: .blue, action: { open(conversation.id) }) {
                     HStack(alignment: .top, spacing: 10) {

@@ -35,8 +35,9 @@ saved password the app opens straight to the tabs and signs in behind them; an
 unreachable router leaves it marked offline on cached state, and only a refused
 password returns to the login screen.
 
-The USB phone-charging switch stays in a small strip above the cards, only when
-USB is connected. Signal Live Activity controls live inside signal details. Wi-Fi
+While USB is connected, the phone-charging switch sits in the corner of the Battery
+tile, with a warning mark when the last change failed; the battery sheet repeats it
+with the reason output last stopped and the power reserve. Signal Live Activity controls live inside signal details. Wi-Fi
 sharing has an explicit button instead of an invisible card-wide tap target.
 Frequent actions sit on the Home sheets they belong to: Wi-Fi & devices links to the
 hotspot name and password, Live traffic to the speed test, the battery sheet holds the
@@ -59,6 +60,8 @@ display metadata; it does not write to the SIM card or change the carrier accoun
 Choosing **Use Wi-Fi repeater** explicitly opens upstream selection. Repeater
 mode starts with the upstream → U60 → hotspot diagram, then the selected bands
 and network list. Accessibility text sizes use a vertical path.
+
+Password and PIN fields have an eye button that shows the text while typing.
 
 Settings groups device networking, cellular/SIM, security, and system controls.
 Power & system splits Battery & power (charge limit, power saving, fast boot, auto
@@ -118,10 +121,24 @@ answer request before asynchronous work, repeated ringing snapshots, foreground
 reopening, restoration of ongoing calls and stale actions after call end.
 
 Messages shows an unread badge on its tab, updated by push delivery as well as
-list reads. Threads from service senders are named by their signature (for
-example 【京东】), which is removed from the preview. A 4–8 digit code within 40
-characters of a code keyword is offered as a one-tap copy chip on the thread row,
-in the conversation and on Home, for incoming messages from the last day. The
+list reads. The app icon badge is unread messages plus missed calls not yet seen in
+Call History (the Calls tab shows the latter); the app sets it while it runs, so a
+push that arrives while it is suspended does not change it. Messages opens on Codes:
+every incoming verification code, newest first, grouped into Today, Yesterday, the
+previous seven days and then months, each with a copy button; copying marks the
+message read. All is the thread list. Unread rows in both are tinted, and unread
+codes are tagged New. Threads from service senders are named by their signature
+(for example 【京东】), which is removed from the preview.
+
+A code is a 4–8 digit run (or two groups of three, as in 123 456) closest to a code
+keyword and within 40 characters of it, preferring one after the keyword; letters-
+and-digits codes count only right after a specific keyword (验证码：A7K9Q2). Card
+endings (尾号), quantities and dates, and parts of phone numbers are not codes. A
+stated lifetime (1分钟内有效, valid for 10 minutes) gives the code a countdown and
+retires it at expiry; without one, a code is current for a day. In a conversation an
+incoming code message is a card with the code, a copy button, the countdown and the
+message with the code highlighted. Thread rows, Home and the widget offer current
+codes only. The
 SIM line is shown on rows only when the inbox spans more than one known line, and in a
 conversation only where it starts or changes. At regular width Messages is a
 split view of threads and the open conversation. Message
@@ -132,7 +149,7 @@ screens keep explicit keyboard dismissal and normal back/cancel navigation.
 The Messages & Calls widget (Home Screen sizes only) shows the newest threads with unread
 dots and day-fresh verification codes, and the newest calls with missed calls in red. It
 renders what the app last loaded: the app republishes whenever its inbox or call history
-changes, to a keychain item in the `com.beexio.openu60.shared` group, because the signing
+changes (with each code's expiry, at which the widget redraws), to a keychain item in the `com.beexio.openu60.shared` group, because the signing
 profiles carry no App Group. Rows open `openu60://messages/<thread>` or
 `openu60://calls/history`.
 

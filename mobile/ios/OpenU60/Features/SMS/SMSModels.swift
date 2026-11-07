@@ -324,51 +324,180 @@ enum SMSParser {
 
 // MARK: - Verification codes
 
-extension SMSParser {
-    private static let codeKeywords = ["验证码", "校验码", "动态码", "动态密码", "确认码", "验证代码",
-                                       "verification", "passcode", "code", "otp"]
+/// A one-time code and how long the sender says it stays valid.
+struct VerificationCode: Equatable, Sendable {
+    let code: String
+    /// The stated lifetime, as in "5分钟内有效" or "valid for 10 minutes"; nil when the message does not say.
+    let validity: TimeInterval?
+}
 
-    /// The one-time code a message carries: a 4–8 digit run standing on its own, closest to a
-    /// code keyword and within 40 characters of it. Amounts, dates and order numbers that are
-    /// not near a keyword are not codes.
-    static func verificationCode(in text: String) -> String? {
+extension SMSParser {
+    /// Codes without a stated lifetime are offered for a day.
+    static let unstatedCodeLifetime: TimeInterval = 86_400
+
+    private static let codeKeywords = ["验证码", "校验码", "动态码", "动态密码", "确认码", "验证代码", "安全码", "短信码",
+                                       "verification code", "verification", "passcode", "security code", "code", "otp"]
+    /// Text right before a number that makes it part of an account, card or phone reference.
+    private static let referencePrefixes = ["尾号", "末四位", "末4位", "后四位", "后4位", "账号", "卡号", "手机号",
+                                            "ending in", "ending", "ends in", "ends with", "no.", "#"]
+    /// Text right after a number that makes it a quantity, date or amount.
+    private static let unitSuffixes = ["年", "月", "日", "号", "元", "块", "分钟", "小时", "秒", "天", "次", "条", "个",
+                                       "%", "mb", "gb", "kb"]
+
+    /// The one-time code a message carries: a 4–8 digit run standing on its own (or two groups of
+    /// three, as in 123 456), closest to a code keyword and within 40 characters of it; a run after
+    /// the keyword wins a tie. Letters-and-digits codes count only right after a specific keyword,
+    /// as in 验证码：A7K9Q2. Amounts, dates, card endings and order numbers are not codes.
+    static func verificationCode(in text: String) -> VerificationCode? {
+        guard let code = code(in: text) else { return nil }
+        return VerificationCode(code: code, validity: validity(in: text))
+    }
+
+    private static func code(in text: String) -> String? {
         let characters = Array(text)
         let lower = Array(text.lowercased())
         guard characters.count == lower.count else { return nil }
-        var keywords: [Range<Int>] = []
+        var keywords: [(range: Range<Int>, specific: Bool)] = []
         for keyword in codeKeywords {
             let pattern = Array(keyword)
             guard pattern.count <= lower.count else { continue }
             for start in 0...(lower.count - pattern.count) where Array(lower[start..<start + pattern.count]) == pattern {
-                keywords.append(start..<start + pattern.count)
+                let range = start..<start + pattern.count
+                // "code" inside "security code" or "verification code" is the same keyword.
+                if !keywords.contains(where: { $0.range.overlaps(range) }) {
+                    keywords.append((range, keyword != "code"))
+                }
             }
         }
         guard !keywords.isEmpty else { return nil }
-        var best: (code: String, distance: Int)?
+
+        func isDigit(_ position: Int) -> Bool {
+            characters.indices.contains(position) && characters[position].isASCII && characters[position].isNumber
+        }
+        func isLetter(_ position: Int) -> Bool {
+            characters.indices.contains(position) && characters[position].isASCII && characters[position].isLetter
+        }
+
+        if let code = alphanumericCode(characters, keywords: keywords.filter(\.specific).map(\.range), isDigit: isDigit, isLetter: isLetter) {
+            return code
+        }
+
+        var best: (code: String, score: Int)?
         var index = 0
         while index < characters.count {
-            guard characters[index].isASCII, characters[index].isNumber else { index += 1; continue }
+            guard isDigit(index) else { index += 1; continue }
             var end = index
-            while end < characters.count, characters[end].isASCII, characters[end].isNumber { end += 1 }
-            // A run glued to letters (an ID such as AB1234) or part of a decimal is not a code.
-            func letter(_ position: Int) -> Bool {
-                characters.indices.contains(position) && characters[position].isASCII && characters[position].isLetter
+            while isDigit(end) { end += 1 }
+            var code = String(characters[index..<end])
+            // Two groups of three, as in "123 456" or "123-456".
+            if end - index == 3, characters.indices.contains(end), [" ", "-"].contains(characters[end]),
+               (end + 1..<end + 4).allSatisfy(isDigit), !isDigit(end + 4) {
+                code += String(characters[end + 1..<end + 4])
+                end += 4
             }
+            // A run glued to letters (an ID such as AB1234) or part of a decimal, date or phone number is not a code.
             func separator(_ position: Int, digitAt neighbour: Int) -> Bool {
-                characters.indices.contains(position) && characters.indices.contains(neighbour)
-                    && [".", ","].contains(characters[position]) && characters[neighbour].isNumber
+                characters.indices.contains(position) && [".", ",", "-", ":", "/"].contains(characters[position])
+                    && isDigit(neighbour)
             }
-            let embedded = letter(index - 1) || letter(end)
+            let embedded = isLetter(index - 1) || isLetter(end)
                 || separator(index - 1, digitAt: index - 2) || separator(end, digitAt: end + 1)
-            if (4...8).contains(end - index), !embedded {
-                let distance = keywords.map { $0.upperBound <= index ? index - $0.upperBound : max(0, $0.lowerBound - end) }.min()!
-                if distance <= 40, best.map({ distance < $0.distance }) ?? true {
-                    best = (String(characters[index..<end]), distance)
+            if (4...8).contains(code.count), !embedded,
+               !hasReferencePrefix(lower, before: index), !hasUnitSuffix(lower, after: end) {
+                // Distance to the nearest keyword, doubled, plus one when the run comes before it.
+                let score = keywords.map { keyword in
+                    keyword.range.upperBound <= index
+                        ? (index - keyword.range.upperBound) * 2
+                        : max(0, keyword.range.lowerBound - end) * 2 + 1
+                }.min()!
+                if score <= 81, best.map({ score < $0.score }) ?? true {
+                    best = (code, score)
                 }
             }
             index = end
         }
         return best?.code
+    }
+
+    /// 4–8 letters and digits, at least one of each, right after a keyword and an optional
+    /// "is", "为", "是" or colon. Letters must be upper case, so ordinary words never qualify.
+    private static func alphanumericCode(_ characters: [Character], keywords: [Range<Int>],
+                                         isDigit: (Int) -> Bool, isLetter: (Int) -> Bool) -> String? {
+        for keyword in keywords {
+            var start = keyword.upperBound
+            let fillers: Set<String> = [" ", ":", "：", "为", "是", "is"]
+            var skipped = 0
+            while start < characters.count, skipped < 6 {
+                if start + 1 < characters.count, fillers.contains(String(characters[start...start + 1]).lowercased()) {
+                    start += 2
+                } else if fillers.contains(String(characters[start])) {
+                    start += 1
+                } else {
+                    break
+                }
+                skipped += 1
+            }
+            var end = start
+            while isDigit(end) || isLetter(end) { end += 1 }
+            let run = characters[start..<end]
+            if (4...8).contains(run.count),
+               run.contains(where: \.isNumber), run.contains(where: \.isLetter),
+               run.allSatisfy({ $0.isNumber || $0.isUppercase }) {
+                return String(run)
+            }
+        }
+        return nil
+    }
+
+    private static func hasReferencePrefix(_ lower: [Character], before index: Int) -> Bool {
+        let preceding = String(lower[max(0, index - 10)..<index]).trimmingCharacters(in: .whitespaces)
+        return referencePrefixes.contains { preceding.hasSuffix($0) }
+    }
+
+    private static func hasUnitSuffix(_ lower: [Character], after end: Int) -> Bool {
+        let following = String(lower[end..<min(lower.count, end + 4)]).trimmingCharacters(in: .whitespaces)
+        return unitSuffixes.contains { following.hasPrefix($0) }
+    }
+
+    private static let validityPatterns: [Regex<AnyRegexOutput>] = [
+        #"(\d+)\s*(分钟|分|小时|秒)钟?内(?:有效|输入|使用|完成)"#,
+        #"有效(?:期|时间)?(?:为|是|:|：)?\s*(\d+)\s*(分钟|分|小时|秒)"#,
+        #"(?:在|于)\s*(\d+)\s*(分钟|小时|秒)内"#,
+        #"(?i)(?:valid|expires?|expiring)\s+(?:for|in|within|after)\s+(\d+)\s*(minutes?|mins?|hours?|hrs?|seconds?|secs?)"#,
+        #"(?i)within\s+(\d+)\s*(minutes?|mins?|hours?|hrs?|seconds?|secs?)"#,
+    ].map { try! Regex($0) }
+
+    /// The lifetime a message states for its code.
+    static func validity(in text: String) -> TimeInterval? {
+        for pattern in validityPatterns {
+            guard let match = text.firstMatch(of: pattern),
+                  let amount = match.output[1].substring.flatMap({ Double($0) }), amount > 0,
+                  let unit = match.output[2].substring?.lowercased() else { continue }
+            let seconds: Double = switch unit.first {
+            case "小", "h": 3_600
+            case "秒", "s": 1
+            default: 60
+            }
+            return amount * seconds
+        }
+        return nil
+    }
+}
+
+extension SMSMessage {
+    /// The code an incoming message carries.
+    var verificationCode: VerificationCode? {
+        tag.isIncoming ? SMSParser.verificationCode(in: content) : nil
+    }
+
+    /// When the code stops being offered: its stated lifetime, otherwise a day after arrival.
+    func codeExpiry(_ code: VerificationCode) -> Date {
+        date.addingTimeInterval(code.validity ?? SMSParser.unstatedCodeLifetime)
+    }
+
+    /// The code while it can still be used.
+    func activeCode(at now: Date) -> VerificationCode? {
+        verificationCode.flatMap { now < codeExpiry($0) ? $0 : nil }
     }
 }
 
