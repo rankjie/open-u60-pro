@@ -37,7 +37,6 @@ struct DashboardView: View {
             ScrollView {
                 // Keep summary view identities stable while samples update and sheets open.
                 VStack(spacing: Design.gap) {
-                    if usbViewModel.usbStatus.showsPowerControl { USBPowerControl(viewModel: usbViewModel) }
                     ForEach(banners) { config in
                         SIMAlertBanner(config: config)
                             .transition(.move(edge: .top).combined(with: .opacity))
@@ -128,7 +127,7 @@ struct DashboardView: View {
                     .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { detail = nil } } }
             }
         case .battery:
-            BatteryDetailScope(viewModel: viewModel, client: client, authManager: authManager)
+            BatteryDetailScope(viewModel: viewModel, usb: usbViewModel, client: client, authManager: authManager)
         case .health:
             NavigationStack {
                 ScrollView {
@@ -369,12 +368,13 @@ private struct DevicesCardScope: View {
 
 private struct BatteryDetailScope: View {
     let viewModel: DashboardViewModel
+    let usb: USBConnectionViewModel
     let client: AgentClient
     let authManager: AuthManager
 
     var body: some View {
         PushedModelHost(DeviceControlViewModel(client: client, authManager: authManager)) { control in
-            BatteryDetailSheet(battery: viewModel.battery, updatedAt: viewModel.batteryUpdatedAt, chargeControl: control)
+            BatteryDetailSheet(battery: viewModel.battery, updatedAt: viewModel.batteryUpdatedAt, chargeControl: control, usb: usb)
         }
     }
 }

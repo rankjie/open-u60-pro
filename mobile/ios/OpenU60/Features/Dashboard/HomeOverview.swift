@@ -201,6 +201,12 @@ struct BatteryTile: View {
                 }
             }
         }
+        // Outside the tile's button, so the switch takes its own taps.
+        .overlay(alignment: .topTrailing) {
+            if usb.usbStatus.showsPowerControl {
+                BatteryTileChargeSwitch(viewModel: usb).padding(.top, 8).padding(.trailing, 10)
+            }
+        }
         .accessibilityIdentifier("home-battery")
     }
 

@@ -1,51 +1,61 @@
 import SwiftUI
 
-struct USBPowerControl: View {
-    @Bindable var viewModel: USBConnectionViewModel
-    @State private var showReserve = false
+/// The phone-charging switch. Off until the router confirms output is on.
+struct USBChargeToggle: View {
+    let viewModel: USBConnectionViewModel
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 10) {
-                Label("Charge phone", systemImage: "bolt.fill").font(.subheadline)
-                Button { showReserve = true } label: {
-                    Image(systemName: "slider.horizontal.3").font(.subheadline).padding(6)
-                }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("USB power reserve")
-                .accessibilityIdentifier("usb-power-reserve")
-                Spacer(minLength: 0)
-                if viewModel.isLoading { ProgressView().controlSize(.mini) }
-                Toggle("Charge phone",
-                isOn: Binding(
-                    get: { viewModel.usbStatus.powerbankActive },
-                    set: { enabled in
-                        Task {
-                            if enabled { await viewModel.enablePowerbank() } else { await viewModel.disablePowerbank() }
-                        }
-                    })
-                )
+        Toggle("Charge phone", isOn: Binding(
+            get: { viewModel.usbStatus.powerbankActive },
+            set: { enabled in
+                Task { if enabled { await viewModel.enablePowerbank() } else { await viewModel.disablePowerbank() } }
+            }))
+            .disabled(viewModel.isLoading)
+            .accessibilityIdentifier("usb-charge-phone")
+    }
+}
+
+/// The switch in the corner of the Home battery tile, with a warning when the last change failed.
+struct BatteryTileChargeSwitch: View {
+    let viewModel: USBConnectionViewModel
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if viewModel.isLoading {
+                ProgressView().controlSize(.mini)
+            } else if viewModel.messageIsError, let message = viewModel.message {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .accessibilityLabel(message)
+            }
+            USBChargeToggle(viewModel: viewModel)
                 .labelsHidden()
-                .disabled(viewModel.isLoading)
-                .accessibilityIdentifier("usb-charge-phone")
-            }
-            if let stop = viewModel.powerReserve?.stopText {
-                Text(stop).font(.caption).foregroundStyle(.secondary)
-            }
-            if viewModel.messageIsError, let message = viewModel.message {
-                Text(message).font(.caption).foregroundStyle(.red)
-            }
+                .tint(.green)
         }
-        .padding(.horizontal, 12).padding(.vertical, 4)
-        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: Design.corner, style: .continuous))
-        .sheet(isPresented: $showReserve) {
-            NavigationStack { USBPowerReserveSettings(viewModel: viewModel, presented: true) }
+    }
+}
+
+/// Phone charging in the battery sheet: the switch, why output last stopped, and the reserve.
+struct USBChargeSection: View {
+    let viewModel: USBConnectionViewModel
+
+    var body: some View {
+        Section {
+            USBChargeToggle(viewModel: viewModel)
+            NavigationLink("Power reserve") { USBPowerReserveSettings(viewModel: viewModel) }
+        } footer: {
+            if viewModel.messageIsError, let message = viewModel.message {
+                Text(message).foregroundStyle(.red)
+            } else if let stop = viewModel.powerReserve?.stopText {
+                Text(stop)
+            }
         }
     }
 }
 
 struct USBPowerReserveSettings: View {
     @Bindable var viewModel: USBConnectionViewModel
-    var presented = false
     @Environment(\.dismiss) private var dismiss
     @State private var loaded = false
     @State private var keepBattery = false
@@ -113,9 +123,6 @@ struct USBPowerReserveSettings: View {
         .navigationTitle("Power reserve")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
-            if presented {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            }
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") {
                     Task {

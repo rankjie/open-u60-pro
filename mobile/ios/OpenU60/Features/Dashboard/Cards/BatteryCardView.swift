@@ -4,6 +4,7 @@ struct BatteryDetailSheet: View {
     let battery: BatteryStatus
     let updatedAt: Date?
     let chargeControl: DeviceControlViewModel
+    let usb: USBConnectionViewModel
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -46,6 +47,7 @@ struct BatteryDetailSheet: View {
                             }
                         }
                     }
+                    if usb.usbStatus.showsPowerControl { USBChargeSection(viewModel: usb) }
                     ChargeLimitSection(viewModel: chargeControl)
                     NavigationLink("Battery & power") { PowerSettingsView(viewModel: chargeControl) }
                 }
