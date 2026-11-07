@@ -13,6 +13,7 @@ struct TabBarView: View {
     @State private var selectedTab: Tab = Self.initialTab
     @State private var callPath: [CallDestination] = []
     @State private var messagePath: [String] = []
+    @AppStorage(MissedCalls.seenKey) private var missedCallsSeenAt = 0.0
 
     private var dashboardVM: DashboardViewModel { model.device.dashboard }
     private var smsVM: SMSViewModel { model.device.messages }
@@ -45,6 +46,7 @@ struct TabBarView: View {
                     }
             }
                 .tabItem { Label("Calls", systemImage: "phone.fill") }
+                .badge(MissedCalls.unseen(in: model.device.recordings.items, seenAt: missedCallsSeenAt))
                 .tag(Tab.calls)
 
             SMSListView(viewModel: smsVM, client: client, authManager: authManager, messagePath: $messagePath)
@@ -61,7 +63,10 @@ struct TabBarView: View {
                 .tag(Tab.settings)
         }
         .tabBarMinimizesOnScroll()
-        .background { RecentActivityPublisher(messages: smsVM, recordings: model.device.recordings) }
+        .background {
+            RecentActivityPublisher(messages: smsVM, recordings: model.device.recordings)
+            AppBadgePublisher(messages: smsVM, recordings: model.device.recordings)
+        }
         .onOpenURL(perform: open)
         .onChange(of: dashboardPollKey, initial: true) { _, key in
             if key.active {

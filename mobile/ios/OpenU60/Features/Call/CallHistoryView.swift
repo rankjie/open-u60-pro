@@ -3,6 +3,7 @@ import SwiftUI
 
 struct CallHistoryView: View {
     @Environment(CallRecordingLibrary.self) private var library
+    @AppStorage(MissedCalls.seenKey) private var missedCallsSeenAt = 0.0
     var body: some View {
         Group {
             if library.items.isEmpty {
@@ -59,6 +60,8 @@ struct CallHistoryView: View {
             }
         }
         .task { await library.refresh(force: false) }
+        // Opening History is seeing the missed calls in it, including ones that arrive while it is open.
+        .onChange(of: library.items.first?.id, initial: true) { missedCallsSeenAt = Date.now.timeIntervalSince1970 }
         .navigationTitle("History")
         .accessibilityIdentifier("call-history")
     }
