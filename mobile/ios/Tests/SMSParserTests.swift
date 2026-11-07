@@ -53,6 +53,10 @@ struct SMSParserTests {
             ("您于 2026-11-06 申请的验证码已失效", nil),
             ("取件验证码 1000 元以下免检", nil),
             ("【小红书】您的验证码是: 408988，1分钟内有效。请勿向他人泄漏。如非本人操作，可忽略本消息。", "408988"),
+            ("【广发银行】您尾号6892的信用卡本次业务办理的验证码为531247，请确保是您本人办理，慎防诈骗，切勿转发或告知他人，防止资金受损。", "531247"),
+            ("【广发银行】您尾号6892信用卡已被暂停使用。为保障您的用卡安全，请确认11月06日20时00分的848.00欧元境外无卡消费成功交易是否为本人操作，如属您本人交易，请点击 https://n.95508.com/PpQoHIxcF 恢复卡片使用。如非本人交易，请致电95508。近期电诈频繁，切勿点击陌生网站链接及泄露卡片信息/短信验证码，勿轻信非我行官方号码95508外的陌生电话、短信，以免资金损失。", nil),
+            ("验证码 482913，详见 www.example.com/2026 或 help@1234.cn", "482913"),
+            ("验证码请勿告诉他人，客服热线 4008", nil),
             ("", nil),
         ]
         let brands: [(String, String?)] = [
@@ -72,6 +76,9 @@ struct SMSParserTests {
             let found = SMSParser.verificationCode(in: text)?.code
             precondition(found == expected, "verification code for \(text): \(found ?? "nil")")
         }
+        precondition(SMSParser.verificationCode(in: "您的验证码是 95508，如有疑问请回复", sender: "95508") == nil,
+                     "The sender's own number is not a code")
+        precondition(SMSParser.verificationCode(in: "您的验证码是 482913", sender: "95508")?.code == "482913")
         let validities: [(String, TimeInterval?)] = [
             ("【小红书】您的验证码是: 408988，1分钟内有效。请勿向他人泄漏。", 60),
             ("【招商银行】您的验证码为 482913，5分钟内有效。", 300),

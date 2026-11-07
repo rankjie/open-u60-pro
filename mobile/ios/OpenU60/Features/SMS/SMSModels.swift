@@ -339,7 +339,8 @@ extension SMSParser {
                                        "verification code", "verification", "passcode", "security code", "code", "otp"]
     /// Text right before a number that makes it part of an account, card or phone reference.
     private static let referencePrefixes = ["尾号", "末四位", "末4位", "后四位", "后4位", "账号", "卡号", "手机号",
-                                            "ending in", "ending", "ends in", "ends with", "no.", "#"]
+                                            "致电", "拨打", "电话", "号码", "热线", "客服",
+                                            "ending in", "ending", "ends in", "ends with", "no.", "#", "call", "tel"]
     /// Text right after a number that makes it a quantity, date or amount.
     private static let unitSuffixes = ["年", "月", "日", "号", "元", "块", "分钟", "小时", "秒", "天", "次", "条", "个",
                                        "%", "mb", "gb", "kb"]
@@ -347,13 +348,16 @@ extension SMSParser {
     /// The one-time code a message carries: a 4–8 digit run standing on its own (or two groups of
     /// three, as in 123 456), closest to a code keyword and within 40 characters of it; a run after
     /// the keyword wins a tie. Letters-and-digits codes count only right after a specific keyword,
-    /// as in 验证码：A7K9Q2. Amounts, dates, card endings and order numbers are not codes.
-    static func verificationCode(in text: String) -> VerificationCode? {
-        guard let code = code(in: text) else { return nil }
+    /// as in 验证码：A7K9Q2. Amounts, dates, card endings, phone numbers (including the sender's
+    /// own), web and mail addresses and order numbers are not codes.
+    static func verificationCode(in text: String, sender: String? = nil) -> VerificationCode? {
+        guard let code = code(in: text, sender: sender) else { return nil }
         return VerificationCode(code: code, validity: validity(in: text))
     }
 
-    private static func code(in text: String) -> String? {
+    private static func code(in text: String, sender: String?) -> String? {
+        // Service senders quote their own number ("请致电95508") in warnings about codes.
+        let senderDigits = sender.map { String($0.filter { $0.isASCII && $0.isNumber }) } ?? ""
         let characters = Array(text)
         let lower = Array(text.lowercased())
         guard characters.count == lower.count else { return nil }
@@ -400,9 +404,17 @@ extension SMSParser {
                 characters.indices.contains(position) && [".", ",", "-", ":", "/"].contains(characters[position])
                     && isDigit(neighbour)
             }
+            // Part of a web or mail address, as in n.95508.com or help@1234.cn.
+            func address(_ position: Int, neighbour: Int) -> Bool {
+                characters.indices.contains(position) && [".", "/", "@"].contains(characters[position])
+                    && (isDigit(neighbour) || isLetter(neighbour))
+            }
             let embedded = isLetter(index - 1) || isLetter(end)
                 || separator(index - 1, digitAt: index - 2) || separator(end, digitAt: end + 1)
-            if (4...8).contains(code.count), !embedded,
+                || address(index - 1, neighbour: index - 2) || address(end, neighbour: end + 1)
+            let isSender = !senderDigits.isEmpty
+                && (code == senderDigits || (code.count >= 5 && senderDigits.hasSuffix(code)))
+            if (4...8).contains(code.count), !embedded, !isSender,
                !hasReferencePrefix(lower, before: index), !hasUnitSuffix(lower, after: end) {
                 // Distance to the nearest keyword, doubled, plus one when the run comes before it.
                 let score = keywords.map { keyword in
@@ -487,7 +499,7 @@ extension SMSParser {
 extension SMSMessage {
     /// The code an incoming message carries.
     var verificationCode: VerificationCode? {
-        tag.isIncoming ? SMSParser.verificationCode(in: content) : nil
+        tag.isIncoming ? SMSParser.verificationCode(in: content, sender: number) : nil
     }
 
     /// When the code stops being offered: its stated lifetime, otherwise a day after arrival.
