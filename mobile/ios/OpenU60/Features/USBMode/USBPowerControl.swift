@@ -1,17 +1,25 @@
 import SwiftUI
 
-/// The phone-charging switch. Off until the router confirms output is on.
+/// The phone-charging switch. Off until the router confirms output is on. Each change is
+/// confirmed first: the switch sits where a stray tap lands, and either direction drains the
+/// router battery or leaves the phone uncharged.
 struct USBChargeToggle: View {
     let viewModel: USBConnectionViewModel
+    @State private var pending: Bool?
 
     var body: some View {
         Toggle("Charge phone", isOn: Binding(
             get: { viewModel.usbStatus.powerbankActive },
-            set: { enabled in
-                Task { if enabled { await viewModel.enablePowerbank() } else { await viewModel.disablePowerbank() } }
-            }))
+            set: { pending = $0 }))
             .disabled(viewModel.isLoading)
             .accessibilityIdentifier("usb-charge-phone")
+            .confirmationDialog(pending == true ? "Charge the phone from the router battery?" : "Stop charging the phone?",
+                                isPresented: Binding(get: { pending != nil }, set: { if !$0 { pending = nil } }),
+                                titleVisibility: .visible, presenting: pending) { enable in
+                Button(enable ? "Start charging" : "Stop charging") {
+                    Task { if enable { await viewModel.enablePowerbank() } else { await viewModel.disablePowerbank() } }
+                }
+            }
     }
 }
 

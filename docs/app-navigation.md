@@ -36,8 +36,9 @@ unreachable router leaves it marked offline on cached state, and only a refused
 password returns to the login screen.
 
 While USB is connected, the phone-charging switch sits in the corner of the Battery
-tile, with a warning mark when the last change failed; the battery sheet repeats it
-with the reason output last stopped and the power reserve. Signal Live Activity controls live inside signal details. Wi-Fi
+tile, with a warning mark when the last change failed. The battery sheet repeats it
+with the reason output last stopped and the power reserve. Both switches ask for
+confirmation before turning charging on or off. Signal Live Activity controls live inside signal details. Wi-Fi
 sharing has an explicit button instead of an invisible card-wide tap target.
 Frequent actions sit on the Home sheets they belong to: Wi-Fi & devices links to the
 hotspot name and password, Live traffic to the speed test, the battery sheet holds the
