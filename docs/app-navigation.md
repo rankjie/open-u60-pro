@@ -64,6 +64,17 @@ and network list. Accessibility text sizes use a vertical path.
 
 Password and PIN fields have an eye button that shows the text while typing.
 
+With Contacts access (asked once, at first launch of the tabs), numbers show the saved
+contact name throughout: message threads, Codes, conversation titles, Home, call history,
+the current call and the widget, with the number as a second line. A saved contact takes
+precedence over a service sender's signature. Numbers match however they are written
+(+86 138 0013 8000 and 13800138000, 010-12345678 and +86 10 1234 5678) by their last
+nine digits after the international prefix and trunk zero; short service numbers match
+whole. The dialer completes as digits are typed: the best matching contact to tap and
+any others in a menu, and the saved name once the number is complete. The message
+recipient field takes a name or a number and lists matching contacts. Fax and pager
+numbers are left out. Contacts are read on the iPhone only.
+
 Settings groups device networking, cellular/SIM, security, and system controls.
 Power & system splits Battery & power (charge limit, power saving, fast boot, auto
 sleep) from Restart & reset (Reboot, then Factory Reset). Hotspot settings show each

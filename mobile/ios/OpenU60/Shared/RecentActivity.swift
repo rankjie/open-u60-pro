@@ -20,6 +20,8 @@ struct RecentActivity: Codable, Equatable, Sendable {
     struct Call: Codable, Equatable, Sendable, Identifiable {
         let id: UUID
         let number: String?
+        /// The contact saved for the number on this iPhone.
+        let name: String?
         let outcome: String
         let incoming: Bool
         let missed: Bool

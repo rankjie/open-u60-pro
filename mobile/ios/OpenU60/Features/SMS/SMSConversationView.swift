@@ -99,7 +99,7 @@ struct SMSConversationView: View {
             }
             ToolbarItem(placement: .principal) {
                 VStack(spacing: 2) {
-                    ContactAvatar(number: conversation.number, name: conversation.brand, size: 28)
+                    ContactAvatar(number: conversation.number, name: conversation.senderName, size: 28)
                     Text(conversation.displayName)
                         .font(.caption.weight(.medium))
                         .lineLimit(1)

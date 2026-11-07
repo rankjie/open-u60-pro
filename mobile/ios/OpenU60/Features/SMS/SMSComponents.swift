@@ -71,7 +71,9 @@ extension SMSConversation {
         messages.last { $0.tag.isIncoming && SMSParser.senderBrand(in: $0.content) != nil }
             .flatMap { SMSParser.senderBrand(in: $0.content) }
     }
-    var displayName: String { brand ?? number }
+    /// Who the thread is with: the contact saved for the number, else the service brand.
+    @MainActor var senderName: String? { ContactDirectory.shared.name(for: number) ?? brand }
+    @MainActor var displayName: String { senderName ?? number }
     /// The latest text without the brand signature the title already shows.
     var preview: String {
         // One flowing line: line breaks in the message would leave blank preview rows.

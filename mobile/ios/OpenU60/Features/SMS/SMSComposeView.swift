@@ -17,23 +17,36 @@ struct SMSComposeView: View {
         return "\(messageText.count)/\(maxTotal) (\(segments) SMS)"
     }
 
+    /// A typed name has to be picked from the suggestions before it can be sent to.
+    private var isNumber: Bool {
+        number.contains(where: \.isNumber) && number.allSatisfy { $0.isNumber || "+-() ".contains($0) }
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
                 HStack(spacing: 12) {
                     Text("To:")
                         .foregroundStyle(.secondary)
-                    TextField("Phone number", text: $number)
-                        .keyboardType(.phonePad)
+                    TextField("Name or number", text: $number)
+                        .keyboardType(.namePhonePad)
                         .textContentType(.telephoneNumber)
+                        .autocorrectionDisabled()
                         .focused($numberFocused)
                         .accessibilityLabel("Recipient")
                         .accessibilityIdentifier("sms-recipient")
+                    if let name = ContactDirectory.shared.name(for: number) {
+                        Text(name).foregroundStyle(.secondary).lineLimit(1)
+                    }
                 }
                 .padding(.horizontal, 20)
                 .padding(.vertical, 16)
                 .disabled(viewModel.isSending)
                 Divider().padding(.leading, 20)
+                RecipientSuggestions(text: number) { entry in
+                    number = String(entry.number.filter { $0.isNumber || $0 == "+" })
+                    messageFocused = true
+                }
                 Spacer(minLength: 0)
             }
             .background(Color(.systemBackground))
@@ -53,7 +66,7 @@ struct SMSComposeView: View {
                             .padding(.horizontal, 24)
                     }
                     SMSInputBar(text: $messageText, isFocused: $messageFocused, isSending: viewModel.isSending,
-                                canSend: !number.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty) {
+                                canSend: isNumber) {
                         let recipient = number
                         let message = messageText
                         Task {
@@ -134,5 +147,32 @@ struct SMSInputBar: View {
         .glassSurface(RoundedRectangle(cornerRadius: 24, style: .continuous), interactive: true)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
+    }
+}
+
+/// Contacts matching the recipient being typed, by name or number, as Messages lists them.
+private struct RecipientSuggestions: View {
+    let text: String
+    let pick: (ContactDirectory.Entry) -> Void
+
+    var body: some View {
+        let contacts = ContactDirectory.shared
+        // A number that already belongs to a contact needs no list.
+        if contacts.name(for: text) == nil {
+            let matches = contacts.suggestions(for: text, limit: 20)
+            if !matches.isEmpty {
+                List(matches) { entry in
+                    Button { pick(entry) } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(entry.name).foregroundStyle(.primary)
+                            Text([entry.label, entry.number].compactMap { $0 }.joined(separator: "  "))
+                                .font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityIdentifier("sms-recipient-suggestion")
+                }
+                .listStyle(.plain)
+            }
+        }
     }
 }

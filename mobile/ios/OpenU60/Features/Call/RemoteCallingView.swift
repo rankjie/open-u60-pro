@@ -163,6 +163,7 @@ struct RemoteCallingView: View {
                 .accessibilityLabel("Phone number")
                 .accessibilityValue(number.isEmpty ? "No number entered" : number)
                 .accessibilityIdentifier("remote-call-number")
+            DialSuggestion(number: $number)
 
             DialPadView(keySize: keySize, onPlus: {
                 if number.isEmpty { number = "+"; inputError = nil }
@@ -208,10 +209,14 @@ struct RemoteCallingView: View {
         VStack(spacing: 24) {
             Spacer(minLength: 0)
             VStack(spacing: 8) {
-                Text(enteredTones.isEmpty ? (call.number.isEmpty ? "Unknown caller" : call.number) : enteredTones)
+                let contact = ContactDirectory.shared.name(for: call.number)
+                Text(enteredTones.isEmpty ? (contact ?? (call.number.isEmpty ? "Unknown caller" : call.number)) : enteredTones)
                     .font(.system(size: 34, weight: .regular))
                     .lineLimit(1)
                     .minimumScaleFactor(0.5)
+                if enteredTones.isEmpty, contact != nil {
+                    Text(call.number).font(.subheadline).foregroundStyle(.secondary)
+                }
                 if let connected = call.connectedDate {
                     Text(connected, style: .timer)
                         .font(.subheadline.monospacedDigit())
@@ -417,5 +422,51 @@ struct RemoteCallingView: View {
         focusedField = nil
         busy = true
         Task { defer { busy = false }; do { try await action() } catch { manager.present(error) } }
+    }
+}
+
+/// Completes the number being dialled from Contacts, as the Phone app does: the saved name
+/// when the number is complete, otherwise the best match to tap and any others in a menu.
+private struct DialSuggestion: View {
+    @Binding var number: String
+
+    var body: some View {
+        let contacts = ContactDirectory.shared
+        Group {
+            if let name = contacts.name(for: number), number.filter(\.isNumber).count >= 5 {
+                Text(name).font(.subheadline.weight(.medium))
+            } else if number.filter(\.isNumber).count >= 2 {
+                let matches = contacts.suggestions(for: number, limit: 12)
+                if let best = matches.first {
+                    HStack(spacing: 12) {
+                        Button { fill(best) } label: {
+                            Text("\(Text(best.name).fontWeight(.medium))  \(Text(best.number).foregroundStyle(.secondary))")
+                                .font(.subheadline)
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityHint("Fills in this number")
+                        if matches.count > 1 {
+                            Menu("\(matches.count - 1) more") {
+                                ForEach(matches.dropFirst()) { entry in
+                                    Button { fill(entry) } label: {
+                                        Text(entry.name)
+                                        Text([entry.label, entry.number].compactMap { $0 }.joined(separator: " "))
+                                    }
+                                }
+                            }
+                            .font(.subheadline)
+                        }
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 24)
+        // Holds its height, so the keypad does not jump as matches come and go.
+        .frame(minHeight: 22)
+    }
+
+    private func fill(_ entry: ContactDirectory.Entry) {
+        number = String(entry.number.filter { $0.isNumber || $0 == "+" })
     }
 }

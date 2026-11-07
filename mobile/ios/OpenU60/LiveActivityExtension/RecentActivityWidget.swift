@@ -207,7 +207,7 @@ private struct CallRow: View {
                 .font(.caption2)
                 .foregroundStyle(call.missed ? Color.red : Color.secondary)
             VStack(alignment: .leading, spacing: 1) {
-                Text(call.number ?? "Unknown caller")
+                Text(call.name ?? call.number ?? "Unknown caller")
                     .font(.caption.weight(.medium)).lineLimit(1)
                     .foregroundStyle(call.missed ? Color.red : Color.primary)
                 if !compact {
@@ -292,9 +292,9 @@ private extension RecentActivity {
             .init(id: "95588", sender: "95588", preview: "您尾号 1234 的账户消费 58.00 元", date: .now.addingTimeInterval(-90_000), unread: false, code: nil, codeExpires: nil),
         ],
         calls: [
-            .init(id: UUID(), number: "13800138000", outcome: "Missed", incoming: true, missed: true, date: .now.addingTimeInterval(-600)),
-            .init(id: UUID(), number: "10010", outcome: "Outgoing", incoming: false, missed: false, date: .now.addingTimeInterval(-7_200)),
-            .init(id: UUID(), number: "13900139000", outcome: "Incoming", incoming: true, missed: false, date: .now.addingTimeInterval(-100_000)),
+            .init(id: UUID(), number: "13800138000", name: nil, outcome: "Missed", incoming: true, missed: true, date: .now.addingTimeInterval(-600)),
+            .init(id: UUID(), number: "10010", name: nil, outcome: "Outgoing", incoming: false, missed: false, date: .now.addingTimeInterval(-7_200)),
+            .init(id: UUID(), number: "13900139000", name: nil, outcome: "Incoming", incoming: true, missed: false, date: .now.addingTimeInterval(-100_000)),
         ],
         unreadMessages: 1
     )

@@ -14,6 +14,8 @@
     </array>
     <key>OpenU60PushEnvironment</key>
     <string>sandbox</string>
+    <key>NSContactsUsageDescription</key>
+    <string>OpenU60 shows your contacts' names for calls and messages and suggests them as you type a number.</string>
     <key>NSCameraUsageDescription</key>
     <string>OpenU60 uses the camera to connect to your U60 and scan eSIM QR codes.</string>
 	<key>CFBundleDevelopmentRegion</key>

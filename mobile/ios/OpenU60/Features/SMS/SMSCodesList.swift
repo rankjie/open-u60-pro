@@ -25,10 +25,12 @@ struct CodeEntry: Identifiable {
     var route: String { MessageRoute.code(message.id) }
 
     /// Every code in the inbox, newest first, matching the search text when there is one.
+    @MainActor
     static func all(in messages: [SMSMessage], matching query: String) -> [CodeEntry] {
-        messages.compactMap { message -> CodeEntry? in
+        let contacts = ContactDirectory.shared
+        return messages.compactMap { message -> CodeEntry? in
             guard let code = message.verificationCode else { return nil }
-            let sender = SMSParser.senderBrand(in: message.content) ?? message.number
+            let sender = contacts.name(for: message.number) ?? SMSParser.senderBrand(in: message.content) ?? message.number
             guard query.isEmpty || sender.localizedCaseInsensitiveContains(query)
                     || message.number.localizedCaseInsensitiveContains(query)
                     || message.content.localizedCaseInsensitiveContains(query) else { return nil }

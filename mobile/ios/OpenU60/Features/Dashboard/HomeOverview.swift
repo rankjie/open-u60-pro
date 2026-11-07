@@ -282,7 +282,7 @@ struct LatestMessageTile: View {
                 let unread = messages.unreadCount
                 Tile(title: "\(unread) unread", icon: "message.fill", tint: .blue, action: { open(conversation.id) }) {
                     HStack(alignment: .top, spacing: 10) {
-                        ContactAvatar(number: conversation.number, name: conversation.brand, size: 36)
+                        ContactAvatar(number: conversation.number, name: conversation.senderName, size: 36)
                         VStack(alignment: .leading, spacing: 2) {
                             HStack(alignment: .firstTextBaseline) {
                                 Text(conversation.displayName).font(.subheadline.weight(.semibold)).lineLimit(1)
@@ -337,7 +337,7 @@ struct HomeWidePanels: View {
                     if index > 0 { Divider() }
                     Button { openConversation(conversation.id) } label: {
                         HStack(alignment: .top, spacing: 10) {
-                            ContactAvatar(number: conversation.number, name: conversation.brand, size: 30)
+                            ContactAvatar(number: conversation.number, name: conversation.senderName, size: 30)
                             VStack(alignment: .leading, spacing: 1) {
                                 HStack {
                                     Text(conversation.displayName)

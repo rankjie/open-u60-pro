@@ -68,6 +68,7 @@ struct TabBarView: View {
             AppBadgePublisher(messages: smsVM, recordings: model.device.recordings)
         }
         .onOpenURL(perform: open)
+        .task { await ContactDirectory.shared.start() }
         .onChange(of: dashboardPollKey, initial: true) { _, key in
             if key.active {
                 dashboardVM.startPolling(interval: key.interval)

@@ -41,7 +41,7 @@ struct RecentActivityPublisher: View {
                 )
             },
             calls: calls.map { call in
-                .init(id: call.id, number: call.number, outcome: call.outcome,
+                .init(id: call.id, number: call.number, name: call.contactName, outcome: call.outcome,
                       incoming: call.direction == "incoming", missed: call.isMissed, date: call.date)
             },
             unreadMessages: messages.unreadCount

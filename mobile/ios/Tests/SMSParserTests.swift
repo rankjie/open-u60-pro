@@ -107,6 +107,26 @@ struct SMSParserTests {
                               groupId: "", memStore: "nv")
         precondition(sent.verificationCode == nil, "Outgoing messages carry no code to offer")
         print("SMSParserTests: verification codes, stated lifetimes and expiry passed")
+        let sameContact: [(String, String)] = [
+            ("+86 138 0013 8000", "13800138000"),
+            ("008613800138000", "138-0013-8000"),
+            ("010-12345678", "+86 10 1234 5678"),
+            ("+1 (202) 555-0101", "202-555-0101"),
+            ("95508", "95508"),
+        ]
+        for (a, b) in sameContact {
+            precondition(ContactDirectory.key(a) != nil && ContactDirectory.key(a) == ContactDirectory.key(b), "\(a) should match \(b)")
+        }
+        let differentContact: [(String, String)] = [
+            ("95508", "106980095508"),
+            ("13800138000", "13800138001"),
+            ("10086", "10010"),
+        ]
+        for (a, b) in differentContact {
+            precondition(ContactDirectory.key(a) != ContactDirectory.key(b), "\(a) should not match \(b)")
+        }
+        precondition(ContactDirectory.key("12") == nil, "Too short to identify anyone")
+        print("SMSParserTests: contact number matching passed")
     }
 
     private static func message(_ body: String) -> SMSMessage {

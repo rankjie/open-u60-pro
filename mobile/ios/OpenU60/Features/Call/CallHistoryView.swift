@@ -26,9 +26,12 @@ struct CallHistoryView: View {
                                 Image(systemName: item.recording.direction == "incoming" ? "phone.arrow.down.left" : "phone.arrow.up.right")
                                     .foregroundStyle(item.recording.isMissed ? Color.red : Color.secondary)
                                 VStack(alignment: .leading, spacing: 5) {
-                                    Text(item.recording.number ?? "Unknown caller").font(.body.weight(.medium))
+                                    Text(item.recording.callerName).font(.body.weight(.medium))
                                         .foregroundStyle(item.recording.isMissed ? Color.red : Color.primary)
                                     HStack(spacing: 4) {
+                                        if item.recording.contactName != nil, let number = item.recording.number {
+                                            Text("\(number) ·")
+                                        }
                                         Text(item.recording.outcome)
                                         if let phone = item.recording.phone { Text("· \(phone.name)") }
                                     }
@@ -87,7 +90,10 @@ private struct CallHistoryDetail: View {
         List {
             Section {
                 VStack(alignment: .leading, spacing: 8) {
-                    Text(current.recording.number ?? "Unknown caller").font(.title2.weight(.semibold))
+                    Text(current.recording.callerName).font(.title2.weight(.semibold))
+                    if current.recording.contactName != nil, let number = current.recording.number {
+                        Text(number).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
                     Text(current.recording.date, format: .dateTime.month().day().year().hour().minute()).foregroundStyle(.secondary)
                 }.padding(.vertical, 8)
                 LabeledContent("Call", value: current.recording.outcome)
@@ -211,4 +217,10 @@ private struct CallHistoryDetail: View {
         busy = true; error = nil
         Task { do { try await action() } catch { self.error = error.localizedDescription }; busy = false }
     }
+}
+
+extension CallRecording {
+    /// The contact saved for the other party's number.
+    @MainActor var contactName: String? { ContactDirectory.shared.name(for: number) }
+    @MainActor var callerName: String { contactName ?? number ?? String(localized: "Unknown caller") }
 }

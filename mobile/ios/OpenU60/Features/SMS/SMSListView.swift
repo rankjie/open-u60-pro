@@ -29,6 +29,7 @@ struct SMSListView: View {
         guard !query.isEmpty else { return viewModel.conversations }
         return viewModel.conversations.filter { conversation in
             conversation.number.localizedCaseInsensitiveContains(query)
+                || conversation.senderName?.localizedCaseInsensitiveContains(query) == true
                 || conversation.messages.contains { $0.content.localizedCaseInsensitiveContains(query) }
         }
     }
@@ -277,7 +278,7 @@ private struct SMSConversationRow: View {
         let unread = conversation.unreadCount > 0
         let latest = conversation.messages.last
         let code = latest?.activeCode(at: now)?.code
-        let brand = conversation.brand
+        let brand = conversation.senderName
         HStack(alignment: .top, spacing: 8) {
             Circle()
                 .fill(unread ? Color.blue : Color.clear)
