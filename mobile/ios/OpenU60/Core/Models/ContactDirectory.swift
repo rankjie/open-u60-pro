@@ -9,6 +9,7 @@ final class ContactDirectory {
 
     struct Entry: Identifiable, Hashable, Sendable {
         let id: String
+        let contactID: String
         let name: String
         let number: String
         /// "mobile", "home" and the like, as the Contacts app labels the number.
@@ -17,6 +18,8 @@ final class ContactDirectory {
     }
 
     private(set) var entries: [Entry] = []
+    /// False when the user declined Contacts access, so screens can point to Settings.
+    private(set) var accessDenied = false
     private var names: [String: String] = [:]
     private var loaded = false
     @ObservationIgnored private var observer: NSObjectProtocol?
@@ -32,12 +35,13 @@ final class ContactDirectory {
         switch CNContactStore.authorizationStatus(for: .contacts) {
         case .notDetermined:
             do {
-                guard try await store.requestAccess(for: .contacts) else { return }
+                guard try await store.requestAccess(for: .contacts) else { accessDenied = true; return }
             } catch {
                 Self.log.error("Contacts access failed: \(error.localizedDescription, privacy: .public)")
                 return
             }
         case .denied, .restricted:
+            accessDenied = true
             return
         default:
             break
@@ -78,7 +82,7 @@ final class ContactDirectory {
                 let number = phone.value.stringValue
                 guard let key = key(number) else { continue }
                 let label = phone.label.map { CNLabeledValue<CNPhoneNumber>.localizedString(forLabel: $0) }
-                entries.append(Entry(id: "\(contact.identifier)|\(phone.identifier)", name: name,
+                entries.append(Entry(id: "\(contact.identifier)|\(phone.identifier)", contactID: contact.identifier, name: name,
                                      number: number, label: label, key: key))
             }
         }

@@ -15,6 +15,7 @@ struct RemoteCallingView: View {
     @State private var hasTransferredInvitation = false
     @State private var showConnection = false
     @State private var showKeypad = false
+    @State private var showContacts = false
     @State private var enteredTones = ""
     @State private var inputError: String?
     private enum Field: Hashable { case invitation, pairingCode }
@@ -55,10 +56,25 @@ struct RemoteCallingView: View {
         .toolbar {
             ToolbarItem(placement: .principal) { connectionButton }
             ToolbarItem(placement: .topBarTrailing) {
+                Button("Contacts", systemImage: "person.crop.circle") { showContacts = true }
+                    .disabled(manager.call != nil)
+                    .accessibilityIdentifier("calling-contacts")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink(value: CallDestination.history) {
                     Label("History", systemImage: "clock")
                 }
                 .accessibilityIdentifier("calling-history")
+            }
+        }
+        .sheet(isPresented: $showContacts) {
+            ContactsSheet { entry in
+                number = String(entry.number.filter { $0.isNumber || $0 == "+" })
+                inputError = nil
+                // Calls straight away when it can; otherwise the number waits on the dialer.
+                if manager.call == nil, manager.isConnected, manager.routerOnline {
+                    perform { try await manager.start(number: number) }
+                }
             }
         }
         .sheet(isPresented: $showConnection) {

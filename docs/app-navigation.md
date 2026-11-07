@@ -70,7 +70,11 @@ the current call and the widget, with the number as a second line. A saved conta
 precedence over a service sender's signature. Numbers match however they are written
 (+86 138 0013 8000 and 13800138000, 010-12345678 and +86 10 1234 5678) by their last
 nine digits after the international prefix and trunk zero; short service numbers match
-whole. The dialer completes as digits are typed: the best matching contact to tap and
+whole. Calls' Contacts button (beside History, so on the Duo outer display it sits in the
+side bar) lists contacts A–Z, Chinese names under their pinyin initial, with search;
+picking a number calls it at once when connected, otherwise fills the dialer, and a
+contact with several numbers asks which. Declined access shows a link to Settings.
+The dialer completes as digits are typed: the best matching contact to tap and
 any others in a menu, and the saved name once the number is complete. The message
 recipient field takes a name or a number and lists matching contacts. Fax and pager
 numbers are left out. Contacts are read on the iPhone only.
