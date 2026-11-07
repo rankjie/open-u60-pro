@@ -98,7 +98,7 @@ struct CodeRow: View {
                         Text(entry.code.code)
                             .font(.system(.title, design: .rounded).weight(.bold).monospacedDigit())
                             .tracking(1.5)
-                            .foregroundStyle(CopiedCodes.shared.contains(entry.message) ? .secondary : .primary)
+                            .foregroundStyle(expired || CopiedCodes.shared.contains(entry.message) ? .secondary : .primary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.6)
                             .accessibilityLabel(entry.code.code.map(String.init).joined(separator: " "))
@@ -107,7 +107,7 @@ struct CodeRow: View {
                             .foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 8)
-                    CodeCopyButton(message: entry.message, code: entry.code.code, compact: true, onCopy: onCopy)
+                    CodeCopyButton(message: entry.message, code: entry.code.code, expired: expired, compact: true, onCopy: onCopy)
                 }
                 CodeMessageText(message: entry.message, code: entry.code, font: .subheadline)
                     .foregroundStyle(.secondary)

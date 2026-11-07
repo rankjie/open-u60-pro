@@ -127,15 +127,16 @@ Call History (the Calls tab shows the latter); the app sets it while it runs, so
 push that arrives while it is suspended does not change it. Messages opens on Codes:
 every incoming verification code, newest first, grouped into Today, Yesterday, the
 previous seven days and then months, each with its full message and a copy
-button. Copying marks the message read, and a copied code stays grey with a plain
-button from then on (remembered on this iPhone). All is the thread list. Unread rows in both are tinted, and unread
+button. Copying marks the message read. A code turns grey with a plain button once
+copied (remembered on this iPhone) or once its stated lifetime has run out. All is the thread list. Unread rows in both are tinted, and unread
 codes are tagged New. Threads from service senders are named by their signature
 (for example 【京东】), which is removed from the preview.
 
 A code is a 4–8 digit run (or two groups of three, as in 123 456) closest to a code
 keyword and within 40 characters of it, preferring one after the keyword; letters-
 and-digits codes count only right after a specific keyword (验证码：A7K9Q2). Card
-endings (尾号), quantities and dates, and parts of phone numbers are not codes. A
+endings (尾号), quantities and dates, phone numbers (after 致电, 客服 and the like, or
+the sender's own number) and parts of web or mail addresses are not codes. A
 stated lifetime (1分钟内有效, valid for 10 minutes) gives the code a countdown and
 retires it at expiry; without one, a code is current for a day. In a conversation an
 incoming code message is a card with the code, a copy button, the countdown and the

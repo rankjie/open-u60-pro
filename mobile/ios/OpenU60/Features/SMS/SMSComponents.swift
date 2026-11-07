@@ -166,10 +166,11 @@ final class CopiedCodes {
     }
 }
 
-/// Copies a code; prominent until the code has been copied once.
+/// Copies a code; prominent until the code has been copied once or its stated lifetime ran out.
 struct CodeCopyButton: View {
     let message: SMSMessage
     let code: String
+    var expired = false
     /// A round icon-only button, for rows.
     var compact = false
     var onCopy: () -> Void = {}
@@ -196,7 +197,7 @@ struct CodeCopyButton: View {
         .buttonBorderShape(compact ? .circle : .capsule)
         .sensoryFeedback(.success, trigger: justCopied) { _, new in new }
         .accessibilityLabel(justCopied ? "Code copied" : "Copy code")
-        if CopiedCodes.shared.contains(message) {
+        if expired || CopiedCodes.shared.contains(message) {
             button.glassButtonStyle()
         } else {
             button.glassProminentButtonStyle()

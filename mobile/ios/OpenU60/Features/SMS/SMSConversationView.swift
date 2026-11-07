@@ -202,13 +202,13 @@ private struct VerificationCodeCard: View {
                     Text(code.code)
                         .font(.system(size: 34, weight: .bold, design: .rounded).monospacedDigit())
                         .tracking(2)
-                        .foregroundStyle(CopiedCodes.shared.contains(message) ? .secondary : .primary)
+                        .foregroundStyle(expired || CopiedCodes.shared.contains(message) ? .secondary : .primary)
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
                         .textSelection(.enabled)
                         .accessibilityLabel(code.code.map(String.init).joined(separator: " "))
                     Spacer(minLength: 0)
-                    CodeCopyButton(message: message, code: code.code)
+                    CodeCopyButton(message: message, code: code.code, expired: expired)
                 }
 
                 Divider()
