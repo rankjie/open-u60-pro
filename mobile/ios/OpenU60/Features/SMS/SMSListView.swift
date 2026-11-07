@@ -75,9 +75,10 @@ struct SMSListView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
+                // Segments render plain text only, so the unread count rides in the title.
                 Picker("Show", selection: $tab) {
-                    Text("Codes").tag(Tab.codes)
-                    Text("All").tag(Tab.all)
+                    Text(tabTitle("Codes", unread: unreadCodes)).tag(Tab.codes)
+                    Text(tabTitle("All", unread: viewModel.unreadCount)).tag(Tab.all)
                 }
                 .pickerStyle(.segmented)
                 .fixedSize()
@@ -180,6 +181,14 @@ struct SMSListView: View {
         }
         .listStyle(.plain)
         .animation(.default, value: filteredConversations.map(\.id))
+    }
+
+    private var unreadCodes: Int {
+        viewModel.allMessages.reduce(0) { $0 + ($1.tag == .unread && $1.verificationCode != nil ? 1 : 0) }
+    }
+
+    private func tabTitle(_ title: String.LocalizationValue, unread: Int) -> String {
+        unread > 0 ? "\(String(localized: title)) \(unread)" : String(localized: title)
     }
 
     private var codeEntries: [CodeEntry] {

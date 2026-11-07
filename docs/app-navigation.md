@@ -128,7 +128,8 @@ push that arrives while it is suspended does not change it. Messages opens on Co
 every incoming verification code, newest first, grouped into Today, Yesterday, the
 previous seven days and then months, each with its full message and a copy
 button. Copying marks the message read. A code turns grey with a plain button once
-copied (remembered on this iPhone) or once its stated lifetime has run out. All is the thread list. Unread rows in both are tinted, and unread
+copied (remembered on this iPhone) or once its stated lifetime has run out. All is the thread list. Each segment shows its unread count (unread code messages
+for Codes, all unread for All). Unread rows in both are tinted, and unread
 codes are tagged New. Threads from service senders are named by their signature
 (for example 【京东】), which is removed from the preview.
 
