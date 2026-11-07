@@ -13,7 +13,7 @@ struct SMSListView: View {
     /// Codes first: reading a code is what Messages is opened for most.
     @State private var tab: Tab = .codes
 
-    private enum Tab: Hashable { case codes, all }
+    fileprivate enum Tab: Hashable { case codes, all }
 
 
     /// Reference point every row's relative timestamp is measured from.
@@ -65,41 +65,42 @@ struct SMSListView: View {
     }
 
     private var inbox: some View {
-        Group {
-            switch tab {
-            case .codes: codeList
-            case .all: threadList
-            }
+        // Pages, so a horizontal swipe moves between Codes and All as well as the segments.
+        TabView(selection: $tab) {
+            codeList
+                .overlay {
+                    if codeEntries.isEmpty && !viewModel.conversations.isEmpty {
+                        if searchText.isEmpty {
+                            ContentUnavailableView("No Codes", systemImage: "key")
+                        } else {
+                            ContentUnavailableView.search(text: searchText)
+                        }
+                    }
+                }
+                .tag(Tab.codes)
+            threadList
+                .overlay {
+                    if filteredConversations.isEmpty && !searchText.isEmpty {
+                        ContentUnavailableView.search(text: searchText)
+                    }
+                }
+                .tag(Tab.all)
         }
+        .tabViewStyle(.page(indexDisplayMode: .never))
         .navigationTitle("Messages")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                // Segments render plain text only, so the unread count rides in the title.
-                Picker("Show", selection: $tab) {
-                    Text(tabTitle("Codes", unread: unreadCodes)).tag(Tab.codes)
-                    Text(tabTitle("All", unread: viewModel.unreadCount)).tag(Tab.all)
-                }
-                .pickerStyle(.segmented)
-                .fixedSize()
-                .accessibilityIdentifier("sms-tab")
+                InboxTabPicker(tab: $tab, unreadCodes: unreadCodes, unreadAll: viewModel.unreadCount)
+                    .accessibilityIdentifier("sms-tab")
             }
             ToolbarItem(placement: .topBarLeading) {
-                Menu {
-                    NavigationLink {
-                        MessageSettingsView(client: client, authManager: authManager)
-                    } label: {
-                        Label("Message settings", systemImage: "gearshape")
-                    }
-                    if viewModel.capacity.nvTotal + viewModel.capacity.simTotal > 0 {
-                        Section("Storage") {
-                            Text("\(viewModel.capacity.nvUsed + viewModel.capacity.simUsed) of \(viewModel.capacity.nvTotal + viewModel.capacity.simTotal) messages")
-                        }
-                    }
+                NavigationLink {
+                    MessageSettingsView(client: client, authManager: authManager)
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    Label("Message settings", systemImage: "gearshape")
                 }
-                .accessibilityLabel("Message options")
+                .labelStyle(.iconOnly)
             }
             ToolbarItem(placement: .primaryAction) {
                 Button {
@@ -122,12 +123,6 @@ struct SMSListView: View {
                     systemImage: "message",
                     description: Text("SMS messages will appear here")
                 )
-            } else if tab == .all ? filteredConversations.isEmpty : codeEntries.isEmpty {
-                if searchText.isEmpty {
-                    ContentUnavailableView("No Codes", systemImage: "key")
-                } else {
-                    ContentUnavailableView.search(text: searchText)
-                }
             }
         }
         .sheet(isPresented: $showCompose) {
@@ -166,11 +161,10 @@ struct SMSListView: View {
                     NavigationLink(value: conversation.id) {
                         SMSConversationRow(conversation: conversation, now: now, showsLine: showsLine)
                     }
-                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                        Button(role: .destructive) {
+                    // A long press, not a swipe: horizontal swipes page between Codes and All.
+                    .contextMenu {
+                        Button("Delete", systemImage: "trash", role: .destructive) {
                             Task { await viewModel.deleteConversation(conversation) }
-                        } label: {
-                            Label("Delete", systemImage: "trash")
                         }
                     }
                     .listRowInsets(EdgeInsets(top: 10, leading: 8, bottom: 10, trailing: 16))
@@ -185,10 +179,6 @@ struct SMSListView: View {
 
     private var unreadCodes: Int {
         viewModel.allMessages.reduce(0) { $0 + ($1.tag == .unread && $1.verificationCode != nil ? 1 : 0) }
-    }
-
-    private func tabTitle(_ title: String.LocalizationValue, unread: Int) -> String {
-        unread > 0 ? "\(String(localized: title)) \(unread)" : String(localized: title)
     }
 
     private var codeEntries: [CodeEntry] {
@@ -218,6 +208,59 @@ struct SMSListView: View {
         }
         .listStyle(.plain)
         .animation(.default, value: codeEntries.map(\.id))
+    }
+}
+
+// MARK: - Tabs
+
+/// Codes / All with unread badges, which a segmented picker cannot draw.
+private struct InboxTabPicker: View {
+    @Binding var tab: SMSListView.Tab
+    let unreadCodes: Int
+    let unreadAll: Int
+    @Namespace private var selection
+
+    var body: some View {
+        HStack(spacing: 2) {
+            segment(.codes, title: "Codes", unread: unreadCodes)
+            segment(.all, title: "All", unread: unreadAll)
+        }
+        .padding(3)
+        .glassSurface(Capsule())
+    }
+
+    private func segment(_ value: SMSListView.Tab, title: LocalizedStringKey, unread: Int) -> some View {
+        let selected = tab == value
+        return Button {
+            withAnimation(.snappy(duration: 0.25)) { tab = value }
+        } label: {
+            HStack(spacing: 5) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(selected ? .primary : .secondary)
+                if unread > 0 {
+                    Text("\(unread)")
+                        .font(.caption2.weight(.bold).monospacedDigit())
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 1)
+                        .background(.blue, in: Capsule())
+                        .foregroundStyle(.white)
+                        .contentTransition(.numericText())
+                }
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .background {
+                if selected {
+                    Capsule().fill(Color.primary.opacity(0.1))
+                        .matchedGeometryEffect(id: "selection", in: selection)
+                }
+            }
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityValue(unread > 0 ? Text("\(unread) unread") : Text(""))
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
