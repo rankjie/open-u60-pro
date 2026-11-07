@@ -76,37 +76,41 @@ struct CodeRow: View {
 
     var body: some View {
         CodeLifetimeReader(message: entry.message, code: entry.code) { expired in
-            HStack(alignment: .center, spacing: 12) {
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        if entry.message.tag == .unread {
-                            Text("New")
-                                .font(.caption2.weight(.bold))
-                                .padding(.horizontal, 6).padding(.vertical, 1)
-                                .background(.blue, in: Capsule())
-                                .foregroundStyle(.white)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            if entry.message.tag == .unread {
+                                Text("New")
+                                    .font(.caption2.weight(.bold))
+                                    .padding(.horizontal, 6).padding(.vertical, 1)
+                                    .background(.blue, in: Capsule())
+                                    .foregroundStyle(.white)
+                            }
+                            Text(entry.sender).font(.subheadline.weight(.semibold)).lineLimit(1)
+                            Text(showsDate
+                                 ? entry.message.date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
+                                 : entry.message.date.formatted(date: .omitted, time: .shortened))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
                         }
-                        Text(entry.sender).font(.subheadline.weight(.semibold)).lineLimit(1)
-                        Text(showsDate
-                             ? entry.message.date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
-                             : entry.message.date.formatted(date: .omitted, time: .shortened))
+                        Text(entry.code.code)
+                            .font(.system(.title, design: .rounded).weight(.bold).monospacedDigit())
+                            .tracking(1.5)
+                            .foregroundStyle(CopiedCodes.shared.contains(entry.message) ? .secondary : .primary)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.6)
+                            .accessibilityLabel(entry.code.code.map(String.init).joined(separator: " "))
+                        CodeLifetimeLabel(message: entry.message, code: entry.code, expired: expired)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
                     }
-                    Text(entry.code.code)
-                        .font(.system(.title, design: .rounded).weight(.bold).monospacedDigit())
-                        .tracking(1.5)
-                        .foregroundStyle(expired ? .secondary : .primary)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                        .accessibilityLabel(entry.code.code.map(String.init).joined(separator: " "))
-                    CodeLifetimeLabel(message: entry.message, code: entry.code, expired: expired)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 8)
+                    CodeCopyButton(message: entry.message, code: entry.code.code, compact: true, onCopy: onCopy)
                 }
-                Spacer(minLength: 8)
-                CodeCopyButton(code: entry.code.code, prominent: !expired, compact: true, onCopy: onCopy)
+                CodeMessageText(message: entry.message, code: entry.code, font: .subheadline)
+                    .foregroundStyle(.secondary)
             }
             .padding(.vertical, 2)
         }

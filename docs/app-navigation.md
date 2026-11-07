@@ -126,8 +126,9 @@ list reads. The app icon badge is unread messages plus missed calls not yet seen
 Call History (the Calls tab shows the latter); the app sets it while it runs, so a
 push that arrives while it is suspended does not change it. Messages opens on Codes:
 every incoming verification code, newest first, grouped into Today, Yesterday, the
-previous seven days and then months, each with a copy button; copying marks the
-message read. All is the thread list. Unread rows in both are tinted, and unread
+previous seven days and then months, each with its full message and a copy
+button. Copying marks the message read, and a copied code stays grey with a plain
+button from then on (remembered on this iPhone). All is the thread list. Unread rows in both are tinted, and unread
 codes are tagged New. Threads from service senders are named by their signature
 (for example 【京东】), which is removed from the preview.
 

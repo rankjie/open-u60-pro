@@ -140,34 +140,66 @@ struct CodeLifetimeLabel: View {
     }
 }
 
-/// Copies a code; prominent while the code is still usable.
+/// Codes the user has copied, kept across launches so a used code reads as done. Keyed by
+/// message content hash, which survives read-state changes and inbox reloads.
+@Observable @MainActor
+final class CopiedCodes {
+    static let shared = CopiedCodes()
+
+    private static let defaultsKey = "copied_code_messages"
+    /// Old entries fall off; codes are only worth marking for a while.
+    private static let limit = 500
+    private var keys: [String]
+
+    private init() {
+        keys = UserDefaults.standard.stringArray(forKey: Self.defaultsKey) ?? []
+    }
+
+    func contains(_ message: SMSMessage) -> Bool { keys.contains(message.storageKey) }
+
+    func insert(_ message: SMSMessage) {
+        let key = message.storageKey
+        guard !keys.contains(key) else { return }
+        keys.append(key)
+        if keys.count > Self.limit { keys.removeFirst(keys.count - Self.limit) }
+        UserDefaults.standard.set(keys, forKey: Self.defaultsKey)
+    }
+}
+
+/// Copies a code; prominent until the code has been copied once.
 struct CodeCopyButton: View {
+    let message: SMSMessage
     let code: String
-    let prominent: Bool
     /// A round icon-only button, for rows.
     var compact = false
     var onCopy: () -> Void = {}
-    @State private var copied = false
+    @State private var justCopied = false
 
     var body: some View {
         let button = Button {
             UIPasteboard.general.string = code
-            copied = true
+            withAnimation(.snappy(duration: 0.15)) {
+                CopiedCodes.shared.insert(message)
+                justCopied = true
+            }
             onCopy()
-            Task { try? await Task.sleep(for: .seconds(1.5)); copied = false }
+            Task {
+                try? await Task.sleep(for: .seconds(0.8))
+                withAnimation(.snappy(duration: 0.15)) { justCopied = false }
+            }
         } label: {
-            Label(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc")
+            Label(justCopied ? "Copied" : "Copy", systemImage: justCopied ? "checkmark" : "doc.on.doc")
                 .labelStyle(CopyLabelStyle(compact: compact))
-                .contentTransition(.symbolEffect(.replace))
+                .contentTransition(.symbolEffect(.replace, options: .speed(2)))
                 .font(.subheadline.weight(.semibold))
         }
         .buttonBorderShape(compact ? .circle : .capsule)
-        .sensoryFeedback(.success, trigger: copied) { _, new in new }
-        .accessibilityLabel(copied ? "Code copied" : "Copy code")
-        if prominent {
-            button.glassProminentButtonStyle()
-        } else {
+        .sensoryFeedback(.success, trigger: justCopied) { _, new in new }
+        .accessibilityLabel(justCopied ? "Code copied" : "Copy code")
+        if CopiedCodes.shared.contains(message) {
             button.glassButtonStyle()
+        } else {
+            button.glassProminentButtonStyle()
         }
     }
 }
@@ -181,5 +213,21 @@ private struct CopyLabelStyle: LabelStyle {
         } else {
             HStack(spacing: 6) { configuration.icon; configuration.title }
         }
+    }
+}
+
+/// A code message's full text, with the code emphasised so its source is plain.
+struct CodeMessageText: View {
+    let message: SMSMessage
+    let code: VerificationCode
+    var font: Font = .callout
+
+    var body: some View {
+        var text = AttributedString(message.content)
+        if let range = text.range(of: code.code) {
+            text[range].font = font.weight(.semibold)
+            text[range].foregroundColor = .accentColor
+        }
+        return Text(text).font(font)
     }
 }
