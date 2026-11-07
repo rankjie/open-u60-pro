@@ -21,7 +21,7 @@ struct PasswordConfirmView: View {
                 }
 
                 Section {
-                    SecureField("Router Password", text: $password)
+                    PasswordField("Router Password", text: $password)
                         .textContentType(.password)
                         .autocorrectionDisabled()
                 }

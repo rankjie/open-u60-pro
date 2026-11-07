@@ -159,7 +159,7 @@ struct APNFormSheet: View {
                         TextField("Username", text: $viewModel.formProfile.username)
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
-                        SecureField("Password", text: $viewModel.formProfile.password)
+                        PasswordField("Password", text: $viewModel.formProfile.password)
                     }
                 }
 

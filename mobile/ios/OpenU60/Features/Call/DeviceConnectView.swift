@@ -28,8 +28,7 @@ struct DeviceConnectView: View {
                     .textInputAutocapitalization(.never).autocorrectionDisabled()
                     .focused($focused, equals: .code)
                     .accessibilityIdentifier("device-connection-string")
-                SecureField("Router password", text: $password)
-                    .focused($focused, equals: .password)
+                PasswordField("Router password", text: $password, focus: $focused, equals: .password)
                     .accessibilityIdentifier("device-connection-password")
                 Button("Connect") { connect() }
                     .disabled(code.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || busy || (password.isEmpty && !hasSavedPassword))

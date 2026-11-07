@@ -312,7 +312,7 @@ private struct WiFiJoinView: View {
                 }
                 if model.security != .open {
                     Section {
-                        SecureField(model.hasSavedPassword ? "Saved password · leave blank to keep" : "Password", text: $model.password)
+                        PasswordField(model.hasSavedPassword ? "Saved password · leave blank to keep" : "Password", text: $model.password)
                             .textContentType(.password).textInputAutocapitalization(.never).autocorrectionDisabled()
                     } footer: {
                         if model.security == .auto && !model.hasSavedPassword { Text("Leave the password blank only for an open network.") }

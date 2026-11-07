@@ -155,7 +155,7 @@ struct SettingsView: View {
                         .font(.caption)
                     }
                 }
-                SecureField("New Password", text: $vm.passwordInput)
+                PasswordField("New Password", text: $vm.passwordInput)
                 Button("Save to Keychain") {
                     withAnimation { viewModel.savePassword() }
                 }

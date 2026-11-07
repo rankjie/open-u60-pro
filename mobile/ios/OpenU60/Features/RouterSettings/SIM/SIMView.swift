@@ -370,12 +370,12 @@ struct ChangePinSheet: View {
         NavigationStack {
             Form {
                 Section("Current PIN") {
-                    SecureField("Old PIN", text: $viewModel.oldPinInput)
+                    PasswordField("Old PIN", text: $viewModel.oldPinInput)
                         .keyboardType(.numberPad)
                 }
 
                 Section("New PIN") {
-                    SecureField("New PIN", text: $viewModel.newPinInput)
+                    PasswordField("New PIN", text: $viewModel.newPinInput)
                         .keyboardType(.numberPad)
                 }
 
@@ -427,7 +427,7 @@ struct EnterPinSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    SecureField("PIN", text: $viewModel.pinInput)
+                    PasswordField("PIN", text: $viewModel.pinInput)
                         .keyboardType(.numberPad)
                 } footer: {
                     VStack(alignment: .leading, spacing: 4) {
@@ -468,7 +468,7 @@ struct EnterPukSheet: View {
         NavigationStack {
             Form {
                 Section {
-                    SecureField("PUK Code", text: $viewModel.pukInput)
+                    PasswordField("PUK Code", text: $viewModel.pukInput)
                         .keyboardType(.numberPad)
                 } footer: {
                     VStack(alignment: .leading, spacing: 4) {
@@ -478,7 +478,7 @@ struct EnterPukSheet: View {
                 }
 
                 Section("New PIN") {
-                    SecureField("New PIN", text: $viewModel.newPinInput)
+                    PasswordField("New PIN", text: $viewModel.newPinInput)
                         .keyboardType(.numberPad)
                 }
 

@@ -20,7 +20,7 @@ struct WiFiSettingsView: View {
                     if !viewModel.editRadio2gDisabled {
                         TextField("SSID", text: $viewModel.editSSID2g)
                             .autocorrectionDisabled()
-                        SecureField("Password", text: $viewModel.editKey2g)
+                        PasswordField("Password", text: $viewModel.editKey2g)
                     }
                 }
 
@@ -32,7 +32,7 @@ struct WiFiSettingsView: View {
                     if !viewModel.editRadio5gDisabled {
                         TextField("SSID", text: $viewModel.editSSID5g)
                             .autocorrectionDisabled()
-                        SecureField("Password", text: $viewModel.editKey5g)
+                        PasswordField("Password", text: $viewModel.editKey5g)
                     }
                 }
 

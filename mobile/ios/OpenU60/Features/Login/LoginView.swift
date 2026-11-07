@@ -26,7 +26,7 @@ struct LoginView: View {
                 }
 
                 VStack(spacing: 16) {
-                    SecureField("Router Password", text: $viewModel.password)
+                    PasswordField("Router Password", text: $viewModel.password)
                         .textFieldStyle(.plain)
                         .textContentType(.password)
                         .padding(.horizontal, 18)

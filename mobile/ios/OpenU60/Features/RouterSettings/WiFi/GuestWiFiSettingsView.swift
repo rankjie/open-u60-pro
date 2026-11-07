@@ -22,7 +22,7 @@ struct GuestWiFiSettingsView: View {
                 Section("Network") {
                     TextField("SSID", text: $viewModel.editSsid)
                         .autocorrectionDisabled()
-                    SecureField("Password", text: $viewModel.editKey)
+                    PasswordField("Password", text: $viewModel.editKey)
 
                     Picker("Encryption", selection: $viewModel.editEncryption) {
                         ForEach(WiFiConfig.encryptionOptions, id: \.self) { enc in
