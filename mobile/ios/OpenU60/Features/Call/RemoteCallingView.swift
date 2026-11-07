@@ -26,23 +26,19 @@ struct RemoteCallingView: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let keySize = min(80, max(48, min((geometry.size.width - 64) / 3.55,
-                                            (geometry.size.height - (showKeypad && manager.call != nil ? 250 : 142)) / 6.0)))
             ScrollView {
-                VStack(spacing: 0) {
+                Group {
                     if let call = manager.call {
-                        currentCall(call, keySize: keySize)
+                        let keySize = min(80, max(48, min((geometry.size.width - 64) / 3.55,
+                                                        (geometry.size.height - (showKeypad ? 250 : 142)) / 6.0)))
+                        VStack(spacing: 0) {
+                            currentCall(call, keySize: keySize)
+                            if let error = inputError ?? manager.errorMessage {
+                                errorText(error).padding(.horizontal, 24).padding(.vertical, 8)
+                            }
+                        }
                     } else {
-                        dialer(keySize: keySize)
-                    }
-                    if let error = inputError ?? manager.errorMessage {
-                        Text(error)
-                            .font(.footnote)
-                            .foregroundStyle(.red)
-                            .multilineTextAlignment(.center)
-                            .padding(.horizontal, 24)
-                            .padding(.vertical, 8)
-                            .accessibilityIdentifier("calling-error")
+                        dialer(in: geometry.size)
                     }
                 }
                 .frame(maxWidth: .infinity, minHeight: geometry.size.height)
@@ -155,31 +151,56 @@ struct RemoteCallingView: View {
         return .green
     }
 
-    private func dialer(keySize: CGFloat) -> some View {
-        VStack(spacing: 20) {
-            Spacer(minLength: 0)
-            Text(localClient?.simState.line.label ?? "Loading SIM line…")
-                .font(.footnote).foregroundStyle(.secondary)
-                .padding(.horizontal, 24)
-                .accessibilityIdentifier("calling-outgoing-line")
-                .accessibilityHint(localClient?.simState.error ?? "The U60 number used for outgoing calls")
-            Text(number.isEmpty ? " " : number)
-                .font(.system(size: 36, weight: .regular))
-                .lineLimit(1)
-                .minimumScaleFactor(0.45)
-                .frame(maxWidth: .infinity, minHeight: 56)
-                .padding(.horizontal, 24)
-                .contentShape(Rectangle())
-                .contextMenu {
-                    Button("Paste", systemImage: "doc.on.clipboard") { pasteNumber() }
-                    if !number.isEmpty {
-                        Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = number }
+    // The dialer's header has a fixed height, with a row each for the contact match and an error,
+    // so neither appearing moves the keypad; the keypad and Call row sit a fixed distance above the bottom.
+    private static let dialHeaderHeight: CGFloat = 18 + 50 + 24 + 36
+    private static let dialBottomInset: CGFloat = 20
+
+    /// The largest key that fits the header, four keypad rows, the Call row and their gaps
+    /// (rows 0.2 key apart, 0.3 key above the keypad and 0.25 key above Call).
+    private static func dialKeySize(for size: CGSize) -> CGFloat {
+        let byHeight = (size.height - dialHeaderHeight - 12 - dialBottomInset) / 6.15
+        return min(80, max(48, min((size.width - 64) / 3.55, byHeight)))
+    }
+
+    private func dialer(in size: CGSize) -> some View {
+        let keySize = Self.dialKeySize(for: size)
+        return VStack(spacing: 0) {
+            Spacer(minLength: 12)
+            VStack(spacing: 0) {
+                Text(localClient?.simState.line.label ?? "Loading SIM line…")
+                    .font(.footnote).foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .frame(height: 18)
+                    .accessibilityIdentifier("calling-outgoing-line")
+                    .accessibilityHint(localClient?.simState.error ?? "The U60 number used for outgoing calls")
+                Text(number.isEmpty ? " " : number)
+                    .font(.system(size: 36, weight: .regular))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.45)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 50)
+                    .contentShape(Rectangle())
+                    .contextMenu {
+                        Button("Paste", systemImage: "doc.on.clipboard") { pasteNumber() }
+                        if !number.isEmpty {
+                            Button("Copy", systemImage: "doc.on.doc") { UIPasteboard.general.string = number }
+                        }
                     }
-                }
-                .accessibilityLabel("Phone number")
-                .accessibilityValue(number.isEmpty ? "No number entered" : number)
-                .accessibilityIdentifier("remote-call-number")
-            DialSuggestion(number: $number)
+                    .accessibilityLabel("Phone number")
+                    .accessibilityValue(number.isEmpty ? "No number entered" : number)
+                    .accessibilityIdentifier("remote-call-number")
+                // Empty rows would collapse, so each row is a fixed frame its content overlays.
+                Color.clear.frame(height: 24)
+                    .overlay { DialSuggestion(number: $number) }
+                Color.clear.frame(height: 36)
+                    .overlay(alignment: .top) {
+                        if let error = inputError ?? manager.errorMessage { errorText(error) }
+                    }
+            }
+            .padding(.horizontal, 24)
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            Spacer(minLength: keySize * 0.3)
 
             DialPadView(keySize: keySize, onPlus: {
                 if number.isEmpty { number = "+"; inputError = nil }
@@ -187,6 +208,7 @@ struct RemoteCallingView: View {
             }) { digit in
                 if number.count < (number.hasPrefix("+") ? 31 : 30) { number.append(digit); inputError = nil }
             }
+            .padding(.bottom, keySize * 0.25)
 
             ZStack {
                 roundCallButton(symbol: "phone.fill", color: .green, size: keySize,
@@ -217,8 +239,18 @@ struct RemoteCallingView: View {
                 }
                 .frame(width: keySize * 3.55)
             }
-            Spacer(minLength: 0)
+            .padding(.bottom, Self.dialBottomInset)
         }
+    }
+
+    private func errorText(_ error: String) -> some View {
+        Text(error)
+            .font(.footnote)
+            .foregroundStyle(.red)
+            .multilineTextAlignment(.center)
+            .lineLimit(2)
+            .minimumScaleFactor(0.8)
+            .accessibilityIdentifier("calling-error")
     }
 
     private func currentCall(_ call: RemoteCall, keySize: CGFloat) -> some View {
@@ -450,7 +482,7 @@ private struct DialSuggestion: View {
         let contacts = ContactDirectory.shared
         Group {
             if let name = contacts.name(for: number), number.filter(\.isNumber).count >= 5 {
-                Text(name).font(.subheadline.weight(.medium))
+                Text(name).font(.subheadline.weight(.medium)).lineLimit(1)
             } else if number.filter(\.isNumber).count >= 2 {
                 let matches = contacts.suggestions(for: number, limit: 12)
                 if let best = matches.first {
@@ -472,14 +504,12 @@ private struct DialSuggestion: View {
                                 }
                             }
                             .font(.subheadline)
+                            .fixedSize()
                         }
                     }
                 }
             }
         }
-        .padding(.horizontal, 24)
-        // Holds its height, so the keypad does not jump as matches come and go.
-        .frame(minHeight: 22)
     }
 
     private func fill(_ entry: ContactDirectory.Entry) {

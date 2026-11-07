@@ -75,7 +75,9 @@ side bar) lists contacts A–Z, Chinese names under their pinyin initial, with s
 picking a number calls it at once when connected, otherwise fills the dialer, and a
 contact with several numbers asks which. Declined access shows a link to Settings.
 The dialer completes as digits are typed: the best matching contact to tap and
-any others in a menu, and the saved name once the number is complete. The message
+any others in a menu, and the saved name once the number is complete. The number, the
+contact row and an error each have a fixed-height row, so none of them moves the keypad or
+Call. The message
 recipient field takes a name or a number and lists matching contacts. Fax and pager
 numbers are left out. Contacts are read on the iPhone only.
 
