@@ -41,17 +41,18 @@ struct SMSListView: View {
             NavigationSplitView {
                 inbox
             } detail: {
-                if let id = messagePath.last, let conversation = viewModel.conversations.first(where: { $0.id == id }) {
+                if let route = messagePath.last,
+                   let conversation = MessageRoute.conversation(for: route, in: viewModel.conversations) {
                     NavigationStack { SMSConversationView(viewModel: viewModel, conversation: conversation) }
-                        .id(id)
+                        .id(conversation.id)
                 } else {
                     ContentUnavailableView("No conversation selected", systemImage: "message")
                 }
             }
         } else {
             NavigationStack(path: $messagePath) {
-                inbox.navigationDestination(for: String.self) { conversationId in
-                    if let conversation = viewModel.conversations.first(where: { $0.id == conversationId }) {
+                inbox.navigationDestination(for: String.self) { route in
+                    if let conversation = MessageRoute.conversation(for: route, in: viewModel.conversations) {
                         SMSConversationView(viewModel: viewModel, conversation: conversation)
                     }
                 }
@@ -193,7 +194,7 @@ struct SMSListView: View {
             ForEach(CodePeriod.group(codeEntries, now: now)) { period in
                 Section(period.title) {
                     ForEach(period.entries) { entry in
-                        NavigationLink(value: entry.conversationID) {
+                        NavigationLink(value: entry.route) {
                             CodeRow(entry: entry, showsDate: period.showsDate) {
                                 // Copying the code is reading the message.
                                 if entry.message.tag == .unread {

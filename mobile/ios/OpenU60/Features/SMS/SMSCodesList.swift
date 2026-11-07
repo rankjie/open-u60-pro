@@ -1,12 +1,28 @@
 import SwiftUI
 
+/// Navigation values in Messages: a conversation ID, or a code row's message. Code rows carry
+/// their own value because List highlights the first row whose value matches the tapped one,
+/// so codes from one sender sharing a conversation ID would light up each other's rows.
+enum MessageRoute {
+    private static let codePrefix = "code:"
+
+    static func code(_ messageID: Int) -> String { codePrefix + String(messageID) }
+
+    static func conversation(for route: String, in conversations: [SMSConversation]) -> SMSConversation? {
+        if route.hasPrefix(codePrefix), let messageID = Int(route.dropFirst(codePrefix.count)) {
+            return conversations.first { $0.messages.contains { $0.id == messageID } }
+        }
+        return conversations.first { $0.id == route }
+    }
+}
+
 /// One incoming message that carries a verification code.
 struct CodeEntry: Identifiable {
     let message: SMSMessage
     let code: VerificationCode
     let sender: String
-    let conversationID: String
     var id: Int { message.id }
+    var route: String { MessageRoute.code(message.id) }
 
     /// Every code in the inbox, newest first, matching the search text when there is one.
     static func all(in messages: [SMSMessage], matching query: String) -> [CodeEntry] {
@@ -16,8 +32,7 @@ struct CodeEntry: Identifiable {
             guard query.isEmpty || sender.localizedCaseInsensitiveContains(query)
                     || message.number.localizedCaseInsensitiveContains(query)
                     || message.content.localizedCaseInsensitiveContains(query) else { return nil }
-            return CodeEntry(message: message, code: code, sender: sender,
-                             conversationID: SMSParser.normalizeNumber(message.number))
+            return CodeEntry(message: message, code: code, sender: sender)
         }
         .sorted { $0.message.date == $1.message.date ? $0.id > $1.id : $0.message.date > $1.message.date }
     }
