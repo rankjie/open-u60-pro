@@ -85,9 +85,34 @@ private struct CallHistoryDetail: View {
     @State private var text: String?
     @State private var localeID = Locale.current.identifier
     @State private var confirmDelete = false
+    @State private var insights: CallInsights?
+    @State private var account = ChatGPTAccount.shared
+    @State private var analyzer = CallAnalyzer.shared
+    @State private var signingIn = false
     private var current: CallRecordingItem { library.items.first(where: { $0.id == item.id }) ?? item }
     var body: some View {
         List {
+            if let stage = analyzer.stages[item.id] {
+                Section {
+                    CallInsightsProgressCard(recording: current.recording, stage: stage).listRowInsets(EdgeInsets())
+                }
+            } else if let value = insights {
+                Section {
+                    CallInsightsCard(recording: current.recording, insights: Binding(get: { insights ?? value }, set: { insights = $0 }),
+                                     audioURL: url, playable: calling.call == nil) { edited in
+                        do { try analyzer.update(edited, id: item.id, library: library) } catch { self.error = error.localizedDescription }
+                    }
+                    .listRowInsets(EdgeInsets())
+                }
+            } else if current.hasAudio && current.recording.isFinished {
+                Section {
+                    if account.isSignedIn { analyzeButton("Summarize with ChatGPT") }
+                    else { ChatGPTSignInButton(title: "Summarize with ChatGPT", busy: $signingIn, error: $error) { analyze() } }
+                }
+            }
+            if let failure = analyzer.errors[item.id] {
+                Text(failure).font(.footnote).foregroundStyle(.red)
+            }
             Section {
                 VStack(alignment: .leading, spacing: 8) {
                     Text(current.recording.callerName).font(.title2.weight(.semibold))
@@ -168,6 +193,7 @@ private struct CallHistoryDetail: View {
                         }
                     }
                     .disabled(busy || calling.call != nil || !current.recording.isFinished)
+                    if insights != nil && account.isSignedIn { analyzeButton("Summarize again with ChatGPT") }
                 }
             }
             if current.local || current.remoteAudio {
@@ -186,6 +212,7 @@ private struct CallHistoryDetail: View {
         } message: { Text("Call history and copies already downloaded on other phones are retained.") }
         .task {
             url = library.localURL(item.id)
+            do { insights = try library.insights(item.id) } catch { self.error = error.localizedDescription }
             do { text = try await library.loadTranscript(item.id) } catch { self.error = error.localizedDescription }
             while !Task.isCancelled {
                 if let player { playing = player.isPlaying; if !seeking { progress = player.currentTime } }
@@ -200,6 +227,20 @@ private struct CallHistoryDetail: View {
             }
         }
         .onChange(of: calling.call?.id) { _, id in if id != nil { player?.stop(); playing = false } }
+        .onChange(of: analyzer.finished[item.id]) { _, finished in
+            guard let finished else { return }
+            withAnimation(.smooth) { insights = finished }
+            url = library.localURL(item.id)
+            text = finished.transcript(callerName: current.recording.callerName)
+        }
+    }
+    private func analyzeButton(_ title: LocalizedStringKey) -> some View {
+        Button(action: analyze) { Label(title, systemImage: "sparkles") }
+            .disabled(calling.call != nil || !current.recording.isFinished)
+    }
+    private func analyze() {
+        error = nil
+        analyzer.analyze(current.recording, library: library, account: account)
     }
     private func togglePlayback(_ url: URL) {
         do {

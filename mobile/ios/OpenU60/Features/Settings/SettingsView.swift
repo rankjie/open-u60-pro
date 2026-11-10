@@ -69,6 +69,10 @@ struct SettingsView: View {
                     NavigationLink { connectionSettings } label: {
                         SettingsRow(title: "Connection", icon: "point.3.connected.trianglepath.dotted", value: summary.route)
                     }.listRowInsets(SettingsRow.insets)
+                    NavigationLink { ChatGPTAccountView() } label: {
+                        SettingsRow(title: "ChatGPT", icon: "sparkles", color: .teal,
+                                    value: ChatGPTAccount.shared.identity.map { $0.email ?? "Signed in" })
+                    }.listRowInsets(SettingsRow.insets)
                     NavigationLink { preferences } label: {
                         SettingsRow(title: "Appearance & refresh", icon: "paintbrush.fill", color: .indigo)
                     }.listRowInsets(SettingsRow.insets)

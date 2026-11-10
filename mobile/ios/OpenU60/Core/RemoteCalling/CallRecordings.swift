@@ -280,7 +280,7 @@ enum RecordingError: LocalizedError {
     }
     func removeLocal(_ id: UUID) throws {
         guard let routerID else { throw RecordingError.noDevice }
-        for suffix in ["wav", "json", "txt"] {
+        for suffix in ["wav", "json", "txt", "insights"] {
             let url = file(id, router: routerID, extension: suffix)
             if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
         }
@@ -302,6 +302,19 @@ enum RecordingError: LocalizedError {
         guard let routerID else { throw RecordingError.noDevice }
         let url = file(id, router: routerID, extension: "txt")
         return FileManager.default.fileExists(atPath: url.path) ? try String(contentsOf: url, encoding: .utf8) : nil
+    }
+    func insights(_ id: UUID) throws -> CallInsights? {
+        guard let routerID else { throw RecordingError.noDevice }
+        let url = file(id, router: routerID, extension: "insights")
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let decoder = JSONDecoder(); decoder.dateDecodingStrategy = .iso8601
+        return try decoder.decode(CallInsights.self, from: Data(contentsOf: url))
+    }
+    func saveInsights(_ insights: CallInsights, id: UUID) throws {
+        guard let routerID, local[id] != nil else { throw RecordingError.noDevice }
+        let encoder = JSONEncoder(); encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(insights).write(to: file(id, router: routerID, extension: "insights"),
+                                           options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
     }
     func loadTranscript(_ id: UUID) async throws -> String? {
         if let saved = try transcript(id) { return saved }
