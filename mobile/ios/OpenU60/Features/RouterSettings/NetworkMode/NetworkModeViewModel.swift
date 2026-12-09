@@ -43,7 +43,7 @@ final class NetworkModeViewModel {
             // Poll until the router confirms the new value (up to ~10s)
             let expectedNet = selectedNetSelect
             for _ in 0..<5 {
-                try? await Task.sleep(for: .seconds(2))
+                try await Task.sleep(for: .seconds(2))
                 let data = try await client.getJSON("/api/network/signal")
                 let fetched = NetworkModeParser.parse(data)
                 if fetched.netSelect == expectedNet {

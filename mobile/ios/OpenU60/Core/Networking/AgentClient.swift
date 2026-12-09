@@ -166,7 +166,7 @@ final class AgentClient {
                 failures = min(failures + 1, 4)
                 // SIMState retains the last confirmed value and publishes refresh errors.
             }
-            do { try await Task.sleep(for: .seconds(min(30, 2 * (1 << failures)))) } catch { return }
+            do { try await Task.sleep(for: .seconds(min(60, 15 * (1 << failures)))) } catch { return }
         }
     }
 

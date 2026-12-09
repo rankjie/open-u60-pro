@@ -31,7 +31,7 @@ final class AuthManager {
     private let client: AgentClient
 
     @ObservationIgnored
-    private var reauthTask: Task<Bool, Never>?
+    private var reauthTask: (id: UUID, task: Task<Bool, Never>)?
 
     @ObservationIgnored
     private var lastReauthFailure: ContinuousClock.Instant?
@@ -59,7 +59,7 @@ final class AuthManager {
 
     /// Clear the current session.
     func logout() {
-        reauthTask?.cancel()
+        reauthTask?.task.cancel()
         reauthTask = nil
         lastReauthFailure = nil
         client.token = nil
@@ -78,20 +78,23 @@ final class AuthManager {
     /// leave it alone or the throttle stops throttling.
     func reauthenticate(ignoringCooldown: Bool = false) async -> Bool {
         if let inFlight = reauthTask {
-            return await inFlight.value
+            return await inFlight.task.value
         }
         if !ignoringCooldown, let lastReauthFailure,
            lastReauthFailure.duration(to: .now) < Self.reauthCooldown {
             return false
         }
 
+        let attemptID = UUID()
         let attempt = Task { [weak self] in
             guard let self else { return false }
             return await self.performReauthentication()
         }
-        reauthTask = attempt
+        reauthTask = (attemptID, attempt)
         let succeeded = await attempt.value
-        reauthTask = nil
+        if reauthTask?.id == attemptID {
+            reauthTask = nil
+        }
         return succeeded
     }
 

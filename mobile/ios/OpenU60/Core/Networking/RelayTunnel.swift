@@ -40,7 +40,9 @@ enum RelayTunnelError: Error {
 
     init(host: String, port: UInt16, pin: Data) {
         precondition(pin.count == 32, "A relay pin is a SHA-256 digest")
-        self.endpoint = .hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!)
+        precondition(port > 0, "A relay port must be non-zero")
+        let nwPort = NWEndpoint.Port(rawValue: port) ?? .https
+        self.endpoint = .hostPort(host: NWEndpoint.Host(host), port: nwPort)
         self.pin = pin
     }
 
@@ -84,7 +86,12 @@ enum RelayTunnelError: Error {
             if self.listener === listener { self.listener = nil }
             throw error
         }
-        return listener.port!.rawValue
+        guard let boundPort = listener.port?.rawValue else {
+            listener.cancel()
+            if self.listener === listener { self.listener = nil }
+            throw RelayTunnelError.connectionClosed
+        }
+        return boundPort
     }
 
     /// Ensures the QUIC connection is up and returns its smoothed round-trip time.
@@ -119,8 +126,9 @@ enum RelayTunnelError: Error {
         }
     }
 
-    /// Cancels the listener, the QUIC connection and every forwarded connection.
+    /// Cancels the listener, any in-flight handshake, the QUIC connection and every forwarded connection.
     func stop() {
+        connecting?.cancel(); connecting = nil
         listener?.cancel(); listener = nil
         group?.cancel(); group = nil
         // Not cancelled: that would reach the gateway as a reset before the connection closes.
@@ -170,7 +178,9 @@ enum RelayTunnelError: Error {
         // NAT bindings on carrier networks expire after about 30 s of silence. Set on the group's
         // metadata it takes effect (verified against an idle timeout) though reading it back
         // still reports `.off`.
-        (group.metadata(definition: NWProtocolQUIC.definition) as! NWProtocolQUIC.Metadata).keepAlive = .seconds(15)
+        if let quicMetadata = group.metadata(definition: NWProtocolQUIC.definition) as? NWProtocolQUIC.Metadata {
+            quicMetadata.keepAlive = .seconds(15)
+        }
         return group
     }
 
@@ -214,7 +224,12 @@ enum RelayTunnelError: Error {
             }
         }
         do {
-            try await ready.wait { stream.start(queue: queue) }
+            try await ready.wait {
+                stream.start(queue: queue)
+                queue.asyncAfter(deadline: .now() + Self.handshakeTimeout) {
+                    ready.finish(.failure(RelayTunnelError.handshakeTimeout))
+                }
+            }
         } catch {
             stream.cancel()
             throw error
@@ -245,18 +260,36 @@ enum RelayTunnelError: Error {
 /// called on the tunnel's serial queue, by callbacks that `start` (run once the continuation is
 /// stored) sets in motion.
 private final class Once<Value>: @unchecked Sendable {
+    private let lock = NSLock()
     private var continuation: CheckedContinuation<Value, Error>?
+    private var settled = false
 
     func wait(_ start: () -> Void) async throws -> Value {
-        try await withCheckedThrowingContinuation { continuation in
-            self.continuation = continuation
-            start()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                lock.lock()
+                if settled {
+                    lock.unlock()
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                self.continuation = continuation
+                lock.unlock()
+                start()
+            }
+        } onCancel: {
+            self.finish(.failure(CancellationError()))
         }
     }
 
     func finish(_ result: Result<Value, Error>) {
-        continuation?.resume(with: result)
+        lock.lock()
+        guard !settled else { lock.unlock(); return }
+        settled = true
+        let pending = continuation
         continuation = nil
+        lock.unlock()
+        pending?.resume(with: result)
     }
 }
 

@@ -11,7 +11,7 @@ typealias ManagementPeerFactory = @MainActor (UUID, UUID, [CallingICEServer], @e
     @escaping () -> Void) throws -> any ManagementPeerConnection
 
 @MainActor final class ManagementPeer: NSObject, ManagementPeerConnection {
-    private let factory = RTCPeerConnectionFactory()
+    private let factory = RTCPeerConnectionFactory.openU60Shared
     private var connection: RTCPeerConnection?
     private var channel: RTCDataChannel?
     private var candidates: [CallingICECandidate] = []
@@ -118,7 +118,7 @@ typealias ManagementPeerFactory = @MainActor (UUID, UUID, [CallingICEServer], @e
                       (value["requestId"] as? String).flatMap(UUID.init(uuidString:)) == messageID,
                       let status = value["status"] as? Int, (200...599).contains(status),
                       let raw = value["body"] as? String, let body = Data(base64Encoded: raw),
-                      body.count <= 524288, body.base64EncodedString() == raw else { throw CallingError.invalidResponse }
+                      body.count <= 524288 else { throw CallingError.invalidResponse }
                 complete(messageID, .success(AgentHTTPResponse(status: status, data: body)))
             }
         } catch {

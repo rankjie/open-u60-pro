@@ -15,7 +15,7 @@ enum WiFiInternetSecurity: String, Codable, CaseIterable, Identifiable {
         switch self { case .auto: "Auto"; case .open: "Open"; case .wpa2: "WPA2 Personal"; case .wpa3: "WPA3 Personal"; case .mixed: "WPA2 / WPA3" }
     }
 }
-struct WiFiUpstreamNetwork: Decodable, Identifiable {
+struct WiFiUpstreamNetwork: Decodable, Equatable, Identifiable {
     let ssid: String, bssid: String, frequency: Int, signal: Int, security: String
     let supported: Bool
     var id: String { ssid }
@@ -31,7 +31,7 @@ struct WiFiUpstreamNetwork: Decodable, Identifiable {
         }.sorted { $0.signal == $1.signal ? $0.ssid < $1.ssid : $0.signal > $1.signal }
     }
 }
-struct WiFiInternetConfig: Codable {
+struct WiFiInternetConfig: Codable, Equatable {
     let mode: WiFiInternetMode, band: WiFiInternetBand, ssid: String, security: WiFiInternetSecurity
     let hasPassword: Bool, macMode: String, cloneMac: String, ttl: Int?
     enum CodingKeys: String, CodingKey {
@@ -39,7 +39,7 @@ struct WiFiInternetConfig: Codable {
         case hasPassword = "has_password", macMode = "mac_mode", cloneMac = "clone_mac"
     }
 }
-struct WiFiInternetStatus: Decodable {
+struct WiFiInternetStatus: Decodable, Equatable {
     let config: WiFiInternetConfig, phase: String, busy: Bool, connectivity: String
     let error: String?, scanError: String?, ipv4: String?, portalURL: String?
     let networks: [WiFiUpstreamNetwork]
@@ -120,7 +120,7 @@ final class WiFiInternetViewModel {
                 if !error.isCancellation { self.refreshError = "Couldn’t refresh Wi-Fi status: \(error.localizedDescription)" }
                 failures = min(failures + 1, 4)
             }
-            let interval = failures == 0 ? (busy || scanning ? 2 : 10) : min(30, 2 * (1 << failures))
+            let interval = failures == 0 ? (busy || scanning ? 2 : 15) : min(30, 2 * (1 << failures))
             do { try await Task.sleep(for: .seconds(interval)) } catch { return }
         }
     }
@@ -128,9 +128,9 @@ final class WiFiInternetViewModel {
     private func refresh() async throws {
         let data = try await client.getJSON("/api/wifi/uplink")
         let decoded = try JSONDecoder().decode(WiFiInternetStatus.self, from: JSONSerialization.data(withJSONObject: data))
-        status = decoded
+        if status != decoded { status = decoded }
         if !initialized { load(decoded.config); initialized = true }
-        refreshError = nil
+        if refreshError != nil { refreshError = nil }
     }
     private func load(_ config: WiFiInternetConfig) {
         band = config.band; ssid = config.ssid; security = config.security
@@ -172,7 +172,7 @@ final class WiFiInternetViewModel {
                 error = "Enter the Wi-Fi password."; return false
             }
             let saved = password.isEmpty && hasSavedPassword
-            let effectiveSecurity = saved ? status!.config.security : security
+            let effectiveSecurity = saved ? (status?.config.security ?? security) : security
             body.merge(["band": band.rawValue, "ssid": ssid, "security": effectiveSecurity.rawValue,
                         "mac_mode": macMode, "clone_mac": cloneMAC], uniquingKeysWith: { _, new in new })
             if !saved { body["password"] = password }

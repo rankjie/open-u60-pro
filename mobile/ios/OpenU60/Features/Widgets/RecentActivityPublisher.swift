@@ -13,13 +13,16 @@ struct RecentActivityPublisher: View {
 
     var body: some View {
         Color.clear
-            .onChange(of: activity, initial: true) { _, activity in
-                do {
-                    try RecentActivityStore.save(activity)
-                    WidgetCenter.shared.reloadTimelines(ofKind: RecentActivityStore.widgetKind)
-                } catch {
-                    Self.log.error("Recent activity not published: \(error.localizedDescription, privacy: .public)")
-                }
+            .task(id: activity) {
+                let snapshot = activity
+                await Task.detached(priority: .utility) {
+                    do {
+                        try RecentActivityStore.save(snapshot)
+                        WidgetCenter.shared.reloadTimelines(ofKind: RecentActivityStore.widgetKind)
+                    } catch {
+                        Self.log.error("Recent activity not published: \(error.localizedDescription, privacy: .public)")
+                    }
+                }.value
             }
     }
 

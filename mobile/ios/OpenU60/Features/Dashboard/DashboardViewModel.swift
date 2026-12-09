@@ -80,6 +80,13 @@ final class DashboardViewModel {
     @ObservationIgnored private var tickCount = 0
     @ObservationIgnored private var mediumEvery = 5
     @ObservationIgnored private var slowEvery = 30
+    @ObservationIgnored private var activePollInterval: TimeInterval?
+    @ObservationIgnored private var coalescesHealth = false
+    @ObservationIgnored private var thermalMisses = 0
+    @ObservationIgnored private var cpuMisses = 0
+    @ObservationIgnored private var batteryMisses = 0
+    @ObservationIgnored private var trafficMisses = 0
+    private static let transientMissLimit = 3
     @ObservationIgnored private var refreshGeneration = 0
     @ObservationIgnored private var inFlight: (tiers: PollTiers, id: Int, task: Task<Bool, Never>)?
     /// The client's SIM identity revision the slow tier was last read for.
@@ -191,18 +198,34 @@ final class DashboardViewModel {
     // MARK: - Polling
 
     func startPolling(interval: TimeInterval = 2.0) {
+        let base = max(0.5, interval)
+        if poller.isRunning, activePollInterval == base {
+            return
+        }
         // Changing the general refresh interval must not restart the traffic clock.
         poller.stop()
         inFlight?.task.cancel()
         inFlight = nil
-        let base = max(0.5, interval)
+        activePollInterval = base
         mediumEvery = max(1, Int((Self.mediumCadence / base).rounded()))
         slowEvery = max(1, Int((Self.slowCadence / base).rounded()))
         tickCount = 0
+        // When the general cadence is <= 2.5s (default 2s), run health inside pollTick so
+        // AgentReadBatcher coalesces signal + thermal + cpu + battery + charger into one POST /api/batch.
+        coalescesHealth = base <= 2.5
+        if coalescesHealth {
+            healthPoller.stop()
+        } else if !healthPoller.isRunning {
+            healthPoller.start(interval: .seconds(2), schedule: .fixedInterval) { [weak self] in
+                guard let self else { return .failure }
+                return await self.refreshHealth() ? .success : .failure
+            }
+        }
         if !trafficPoller.isRunning {
             // A pre-pause baseline must not pair with a sample minutes later.
             previousTraffic = nil
             speedHistory.removeAll()
+            trafficMisses = 0
             // Likewise for the cadence: the pause itself is not a measurement interval.
             lastDistinctTrafficAt = nil
             trafficSampleInterval = Self.defaultSampleInterval
@@ -213,12 +236,6 @@ final class DashboardViewModel {
                 return await self.refreshTraffic() ? .success : .failure
             }
         }
-        if !healthPoller.isRunning {
-            healthPoller.start(interval: .seconds(2), schedule: .fixedInterval) { [weak self] in
-                guard let self else { return .failure }
-                return await self.refreshHealth() ? .success : .failure
-            }
-        }
         poller.start(interval: .seconds(base)) { [weak self] in
             guard let self else { return .failure }
             return await self.pollTick()
@@ -227,6 +244,7 @@ final class DashboardViewModel {
 
     func stopPolling() {
         if poller.isRunning { persist(force: true) }
+        activePollInterval = nil
         poller.stop()
         trafficPoller.stop()
         healthPoller.stop()
@@ -261,6 +279,13 @@ final class DashboardViewModel {
         if index % mediumEvery == 0 { tiers.insert(.medium) }
         if index % slowEvery == 0 { tiers.insert(.slow) }
 
+        if coalescesHealth {
+            let selectedTiers = tiers
+            async let general = performRefresh(selectedTiers)
+            async let health = refreshHealth()
+            let (okGeneral, okHealth) = await (general, health)
+            return (okGeneral || okHealth) ? .success : .failure
+        }
         let succeeded = await performRefresh(tiers)
         return succeeded ? .success : .failure
     }
@@ -347,8 +372,8 @@ final class DashboardViewModel {
         }
 
         if let eta {
-            battery.timeToFull = eta.timeToFull
-            battery.timeToEmpty = eta.timeToEmpty
+            if battery.timeToFull != eta.timeToFull { battery.timeToFull = eta.timeToFull }
+            if battery.timeToEmpty != eta.timeToEmpty { battery.timeToEmpty = eta.timeToEmpty }
         }
         if let devices, devices != connectedDevices { connectedDevices = devices }
 
@@ -436,12 +461,17 @@ final class DashboardViewModel {
             let traffic = await self.fetchTraffic()
             guard !Task.isCancelled else { return false }
             guard let traffic else {
-                self.isTrafficAvailable = false
-                self.previousTraffic = nil
-                self.lastDistinctTrafficAt = nil
-                self.speedHistory.removeAll()
+                self.trafficMisses += 1
+                // Keep the chart intact across a brief single-tick drop; break the chain only after sustained misses.
+                if self.trafficMisses >= Self.transientMissLimit {
+                    self.isTrafficAvailable = false
+                    self.previousTraffic = nil
+                    self.lastDistinctTrafficAt = nil
+                    self.speedHistory.removeAll()
+                }
                 return false
             }
+            self.trafficMisses = 0
             let now = Date()
             // `TrafficStats.==` ignores the local receive timestamp, so this compares the modem's
             // published measurement rather than the poll that fetched it. Only a changed sample
@@ -631,19 +661,39 @@ final class DashboardViewModel {
     private func updateTemperatures() async -> Bool {
         let fresh = await fetchThermal()
         guard !Task.isCancelled else { return false }
-        thermal = fresh ?? .empty
-        thermalUpdatedAt = fresh == nil ? nil : Date()
-        return fresh != nil
+        if let fresh {
+            thermalMisses = 0
+            if thermal != fresh { thermal = fresh }
+            thermalUpdatedAt = Date()
+            return true
+        }
+        thermalMisses += 1
+        if thermalMisses >= Self.transientMissLimit {
+            if thermal != .empty { thermal = .empty }
+            if thermalUpdatedAt != nil { thermalUpdatedAt = nil }
+        }
+        return false
     }
 
     private func updateCPU() async -> Bool {
         let usage = await fetchCpuUsage()
         guard !Task.isCancelled else { return false }
         let valid = usage.flatMap { $0.isFinite && (0...100).contains($0) ? $0 : nil }
-        systemInfo.cpuUsagePercent = valid ?? 0
-        systemInfo.cpuUsageIsEstimate = false
-        cpuUpdatedAt = valid == nil ? nil : Date()
-        return valid != nil
+        if let valid {
+            cpuMisses = 0
+            if systemInfo.cpuUsagePercent != valid || systemInfo.cpuUsageIsEstimate {
+                systemInfo.cpuUsagePercent = valid
+                systemInfo.cpuUsageIsEstimate = false
+            }
+            cpuUpdatedAt = Date()
+            return true
+        }
+        cpuMisses += 1
+        if cpuMisses >= Self.transientMissLimit {
+            if systemInfo.cpuUsagePercent != 0 { systemInfo.cpuUsagePercent = 0 }
+            if cpuUpdatedAt != nil { cpuUpdatedAt = nil }
+        }
+        return false
     }
 
     private func updateBattery() async -> Bool {
@@ -653,20 +703,29 @@ final class DashboardViewModel {
         async let chargerResponse = try? client.getJSON("/api/device/charger")
         let (info, charger) = await (batteryResponse, chargerResponse)
         guard !Task.isCancelled else { return false }
-        if let errors = info?["telemetry_errors"] as? [String], !errors.isEmpty {
+        guard let info else {
+            batteryMisses += 1
+            if batteryMisses >= Self.transientMissLimit {
+                if battery != .empty { battery = .empty }
+                if batteryUpdatedAt != nil { batteryUpdatedAt = nil }
+            }
+            return false
+        }
+        batteryMisses = 0
+        if let errors = info["telemetry_errors"] as? [String], !errors.isEmpty {
             logger.error("Battery telemetry: \(errors.joined(separator: "; "), privacy: .public)")
         }
-        var fresh = info.map(DeviceParser.parseKernelBattery) ?? .empty
+        var fresh = DeviceParser.parseKernelBattery(info)
         fresh.timeToFull = battery.timeToFull
         fresh.timeToEmpty = battery.timeToEmpty
-        if info != nil, let charger {
+        if let charger {
             DeviceParser.parseCharger(charger, into: &fresh)
         }
         // Publish once: kernel Discharging may actually mean firmware Charge Stopped.
         // Publishing both interpretations each tick makes the status blink.
         if battery != fresh { battery = fresh }
-        batteryUpdatedAt = info == nil ? nil : Date()
-        return info != nil
+        batteryUpdatedAt = Date()
+        return true
     }
 
     // MARK: - Medium tier

@@ -147,7 +147,7 @@ private struct PandaBrowser: UIViewRepresentable {
             };
           })();
           """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
-    let css = String(data: try! JSONEncoder().encode(stylesheet), encoding: .utf8)!
+    let css = (try? JSONEncoder().encode(stylesheet)).flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
     config.userContentController.addUserScript(
       WKUserScript(
         source: """
@@ -202,16 +202,10 @@ final class PandaWebServer {
   var error: String?
   var loading = true
   private(set) var stylesheet: String?
-  private var listener: NWListener?
-  private var connections: [UUID: NWConnection] = [:]
-  private var tasks: [UUID: Task<Void, Never>] = [:]
-  private var client: AgentClient?
-  private var origin: String?
-  private var assets: URL?
+  @ObservationIgnored private var transport: PandaHTTPTransport?
 
   func start(client: AgentClient) {
-    guard listener == nil else { return }
-    self.client = client
+    guard transport == nil else { return }
     error = nil
     guard let assets = Bundle.main.url(forResource: "RouterPanda", withExtension: nil),
       FileManager.default.fileExists(atPath: assets.appendingPathComponent("index.html").path)
@@ -219,66 +213,122 @@ final class PandaWebServer {
       error = "The PandaFan page is missing. Reinstall OpenU60."
       return
     }
-    self.assets = assets
     do {
       guard let style = Bundle.main.url(forResource: "PandaEmbedded", withExtension: "css") else {
         throw CocoaError(.fileNoSuchFile)
       }
       stylesheet = try String(contentsOf: style, encoding: .utf8)
       loading = true
-      let parameters = NWParameters.tcp
-      parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
-      let listener = try NWListener(using: parameters)
-      self.listener = listener
-      listener.stateUpdateHandler = { [weak self, weak listener] state in
-        MainActor.assumeIsolated {
-          guard let self, self.listener === listener else { return }
-          switch state {
-          case .ready:
-            guard let port = listener?.port else { return }
-            self.origin = "http://127.0.0.1:\(port.rawValue)"
-            // A public marker satisfies the renderer's session gate.
-            // The authenticated agent supplies the real daemon session.
-            self.url = URL(string: "\(self.origin!)/pandafan/#sid=11111111111111111111111111111111")
-          case .failed(let error):
+      let server = PandaHTTPTransport(
+        assets: assets,
+        rpc: { [weak client] body in
+          guard let client else { throw AgentError.serverUnreachable }
+          return try await client.pandaRPC(body)
+        },
+        onReady: { [weak self] url in
+          Task { @MainActor [weak self] in
+            guard let self, self.transport != nil else { return }
+            self.url = url
+          }
+        },
+        onError: { [weak self] message in
+          Task { @MainActor [weak self] in
+            guard let self else { return }
             self.stop()
-            self.error = error.localizedDescription
-          default: break
+            self.error = message
           }
         }
-      }
-      listener.newConnectionHandler = { [weak self] connection in
-        MainActor.assumeIsolated {
-          guard let self else {
-            connection.cancel()
-            return
-          }
-          let id = UUID()
-          self.connections[id] = connection
-          connection.start(queue: .main)
-          self.receive(connection, id: id, buffered: Data())
-          DispatchQueue.main.asyncAfter(deadline: .now() + 75) { [weak self, weak connection] in
-            guard let self, let connection, self.connections[id] === connection else { return }
-            self.finish(id)
-          }
-        }
-      }
-      listener.start(queue: .main)
+      )
+      self.transport = server
+      try server.start()
     } catch {
+      self.stop()
       self.error = error.localizedDescription
     }
   }
 
   func stop() {
-    listener?.cancel()
-    listener = nil
-    for task in tasks.values { task.cancel() }
-    tasks.removeAll()
-    for connection in connections.values { connection.cancel() }
-    connections.removeAll()
+    transport?.stop()
+    transport = nil
     url = nil
-    origin = nil
-    client = nil
+  }
+}
+
+/// Runs the loopback listener, socket I/O and static asset reads off the main thread.
+private final class PandaHTTPTransport: @unchecked Sendable {
+  private let queue = DispatchQueue(label: "com.openu60.panda-web", qos: .userInitiated)
+  private let assets: URL
+  private let rpc: @Sendable (Data) async throws -> Data
+  private let onReady: @Sendable (URL) -> Void
+  private let onError: @Sendable (String) -> Void
+  private var listener: NWListener?
+  private var connections: [UUID: NWConnection] = [:]
+  private var tasks: [UUID: Task<Void, Never>] = [:]
+  private var origin: String?
+  private var stopped = false
+
+  init(
+    assets: URL,
+    rpc: @escaping @Sendable (Data) async throws -> Data,
+    onReady: @escaping @Sendable (URL) -> Void,
+    onError: @escaping @Sendable (String) -> Void
+  ) {
+    self.assets = assets
+    self.rpc = rpc
+    self.onReady = onReady
+    self.onError = onError
+  }
+
+  func start() throws {
+    let parameters = NWParameters.tcp
+    parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    let listener = try NWListener(using: parameters)
+    self.listener = listener
+    listener.stateUpdateHandler = { [weak self, weak listener] state in
+      guard let self, !self.stopped, self.listener === listener else { return }
+      switch state {
+      case .ready:
+        guard let port = listener?.port else { return }
+        let origin = "http://127.0.0.1:\(port.rawValue)"
+        self.origin = origin
+        // A public marker satisfies the renderer's session gate.
+        // The authenticated agent supplies the real daemon session.
+        if let url = URL(string: "\(origin)/pandafan/#sid=11111111111111111111111111111111") {
+          self.onReady(url)
+        }
+      case .failed(let error):
+        self.onError(error.localizedDescription)
+      default: break
+      }
+    }
+    listener.newConnectionHandler = { [weak self] connection in
+      guard let self, !self.stopped else {
+        connection.cancel()
+        return
+      }
+      let id = UUID()
+      self.connections[id] = connection
+      connection.start(queue: self.queue)
+      self.receive(connection, id: id, buffered: Data())
+      self.queue.asyncAfter(deadline: .now() + 75) { [weak self, weak connection] in
+        guard let self, let connection, self.connections[id] === connection else { return }
+        self.finish(id)
+      }
+    }
+    listener.start(queue: queue)
+  }
+
+  func stop() {
+    queue.async { [self] in
+      stopped = true
+      listener?.cancel()
+      listener = nil
+      for task in tasks.values { task.cancel() }
+      tasks.removeAll()
+      for connection in connections.values { connection.cancel() }
+      connections.removeAll()
+      origin = nil
+    }
   }
 
   private func finish(_ id: UUID) {
@@ -289,91 +339,102 @@ final class PandaWebServer {
   private func receive(_ connection: NWConnection, id: UUID, buffered: Data) {
     connection.receive(minimumIncompleteLength: 1, maximumLength: 16384) {
       [weak self] bytes, _, ended, failure in
-      MainActor.assumeIsolated {
-        guard let self, self.connections[id] != nil else { return }
-        var data = buffered
-        if let bytes { data.append(bytes) }
-        guard failure == nil, data.count <= 73728 else {
+      guard let self, !self.stopped, self.connections[id] != nil else { return }
+      var data = buffered
+      if let bytes { data.append(bytes) }
+      guard failure == nil, data.count <= 73728 else {
+        self.finish(id)
+        return
+      }
+      guard let separator = data.range(of: Data("\r\n\r\n".utf8)) else {
+        if ended { self.finish(id) } else { self.receive(connection, id: id, buffered: data) }
+        return
+      }
+      guard separator.lowerBound <= 8192,
+        let header = String(data: data[..<separator.lowerBound], encoding: .utf8)
+      else {
+        self.finish(id)
+        return
+      }
+      let rows = header.components(separatedBy: "\r\n")
+      let request = rows[0].split(separator: " ")
+      guard request.count == 3 else {
+        self.finish(id)
+        return
+      }
+      var headers: [String: String] = [:]
+      for row in rows.dropFirst() {
+        guard let colon = row.firstIndex(of: ":") else {
           self.finish(id)
           return
         }
-        guard let separator = data.range(of: Data("\r\n\r\n".utf8)) else {
-          if ended { self.finish(id) } else { self.receive(connection, id: id, buffered: data) }
+        headers[row[..<colon].lowercased()] = row[row.index(after: colon)...].trimmingCharacters(
+          in: .whitespaces)
+      }
+      let length: Int
+      if let raw = headers["content-length"] {
+        guard let parsed = Int(raw), (0...65536).contains(parsed) else {
+          self.finish(id)
           return
         }
-        guard separator.lowerBound <= 8192,
-          let header = String(data: data[..<separator.lowerBound], encoding: .utf8)
+        length = parsed
+      } else {
+        length = 0
+      }
+      guard headers["transfer-encoding"] == nil else {
+        self.finish(id)
+        return
+      }
+      let body = Data(data[separator.upperBound...])
+      guard body.count >= length else {
+        if ended { self.finish(id) } else { self.receive(connection, id: id, buffered: data) }
+        return
+      }
+      let method = String(request[0])
+      let path = String(request[1]).components(separatedBy: "?")[0]
+      if method == "GET", path.hasPrefix("/pandafan/") {
+        do {
+          try self.serve(path, connection: connection, id: id)
+        } catch {
+          self.respond(
+            connection, id: id, status: 502, type: "application/json",
+            data: Data("{\"error\":{\"code\":0,\"message\":\"U60 request failed\"}}".utf8))
+        }
+      } else if method == "POST", path == "/ubus" {
+        guard headers["origin"] == self.origin,
+          headers["content-type"]?.hasPrefix("application/json") == true
         else {
-          self.finish(id)
+          self.respond(connection, id: id, status: 403, type: "text/plain", data: Data())
           return
         }
-        let rows = header.components(separatedBy: "\r\n")
-        let request = rows[0].split(separator: " ")
-        guard request.count == 3 else {
-          self.finish(id)
-          return
-        }
-        var headers: [String: String] = [:]
-        for row in rows.dropFirst() {
-          guard let colon = row.firstIndex(of: ":") else {
-            self.finish(id)
-            return
-          }
-          headers[row[..<colon].lowercased()] = row[row.index(after: colon)...].trimmingCharacters(
-            in: .whitespaces)
-        }
-        let length: Int
-        if let raw = headers["content-length"] {
-          guard let parsed = Int(raw), (0...65536).contains(parsed) else {
-            self.finish(id)
-            return
-          }
-          length = parsed
-        } else {
-          length = 0
-        }
-        guard headers["transfer-encoding"] == nil else {
-          self.finish(id)
-          return
-        }
-        let body = Data(data[separator.upperBound...])
-        guard body.count >= length else {
-          if ended { self.finish(id) } else { self.receive(connection, id: id, buffered: data) }
-          return
-        }
-        let method = String(request[0])
-        let path = String(request[1]).components(separatedBy: "?")[0]
-        self.tasks[id] = Task { @MainActor [weak self] in
-          guard let self else { return }
+        let payload = Data(body.prefix(length))
+        let rpc = self.rpc
+        self.tasks[id] = Task { [weak self] in
           do {
-            if method == "POST", path == "/ubus" {
-              guard headers["origin"] == self.origin,
-                headers["content-type"]?.hasPrefix("application/json") == true,
-                let client = self.client
-              else {
-                self.respond(connection, id: id, status: 403, type: "text/plain", data: Data())
-                return
-              }
-              let value = try await client.pandaRPC(Data(body.prefix(length)))
-              guard !Task.isCancelled else { return }
+            let value = try await rpc(payload)
+            guard !Task.isCancelled else { return }
+            self?.queue.async { [weak self] in
+              guard let self, !self.stopped, self.connections[id] != nil else { return }
               self.respond(connection, id: id, status: 200, type: "application/json", data: value)
-            } else if method == "GET", path.hasPrefix("/pandafan/") {
-              try self.serve(path, connection: connection, id: id)
-            } else {
-              self.respond(connection, id: id, status: 404, type: "text/plain", data: Data())
             }
           } catch {
-            self.respond(
-              connection, id: id, status: 502, type: "application/json",
-              data: Data("{\"error\":{\"code\":0,\"message\":\"U60 request failed\"}}".utf8))
+            guard !Task.isCancelled else { return }
+            self?.queue.async { [weak self] in
+              guard let self, !self.stopped, self.connections[id] != nil else { return }
+              self.respond(
+                connection, id: id, status: 502, type: "application/json",
+                data: Data("{\"error\":{\"code\":0,\"message\":\"U60 request failed\"}}".utf8))
+            }
           }
         }
+      } else {
+        self.respond(connection, id: id, status: 404, type: "text/plain", data: Data())
       }
     }
   }
 
   private func serve(_ path: String, connection: NWConnection, id: UUID) throws {
-    guard let assets,
+    guard
       let decoded = String(path.dropFirst("/pandafan/".count)).removingPercentEncoding,
       !decoded.split(separator: "/").contains(".."), !decoded.contains("\\")
     else {
@@ -413,7 +474,7 @@ final class PandaWebServer {
     connection.send(
       content: Data(header.utf8) + data,
       completion: .contentProcessed { [weak self] _ in
-        MainActor.assumeIsolated { self?.finish(id) }
+        self?.finish(id)
       })
   }
 }

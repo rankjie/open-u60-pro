@@ -75,8 +75,9 @@ final class RouterESimViewModel {
         // Discover an ongoing download before accessing the card (list/chip would be busy).
         await pollDownload(refreshAfterCompletion: false)
         if !download.isBusy {
-            await loadProfiles()
-            await loadChip()
+            async let profilesLoad: Void = loadProfiles()
+            async let chipLoad: Void = loadChip()
+            _ = await (profilesLoad, chipLoad)
         }
         if !download.isBusy { _ = await refreshConnection() }
     }

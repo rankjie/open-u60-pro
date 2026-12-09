@@ -326,7 +326,7 @@ enum RecordingError: LocalizedError {
     }
     func saveTranscript(_ text: String, locale: String, id: UUID) async throws {
         guard let routerID, var saved = local[id] else { throw RecordingError.noDevice }
-        try text.data(using: .utf8)!.write(to: file(id, router: routerID, extension: "txt"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        try Data(text.utf8).write(to: file(id, router: routerID, extension: "txt"), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         let payload = CallRecordingTranscript(text: text, locale: locale)
         if remoteComplete, remoteItems[id]?.hasRecording != true { saved.pendingTranscript = nil; try save(saved); return }
         guard text.utf8.count <= 48000, try JSONEncoder().encode(payload).count <= 64000 else { throw RecordingError.transcriptTooLarge }
@@ -354,21 +354,30 @@ enum RecordingError: LocalizedError {
             }
         }
     }
+    func stop() {
+        for task in syncTasks.values { task.cancel() }
+        syncTasks.removeAll()
+        endBackground()
+    }
+
     func resumePending() {
-        Task { [self] in
-            guard let router = identity() else { return }
-            do { try prepare(router) } catch { errorMessage = error.localizedDescription; return }
-            await refresh(force: false)
-            for value in local.values where !value.complete && syncTasks[value.recording.id] == nil {
+        Task { [weak self] in
+            guard let self, let router = self.identity() else { return }
+            do { try self.prepare(router) } catch { self.errorMessage = error.localizedDescription; return }
+            await self.refresh(force: false)
+            for value in self.local.values where !value.complete && self.syncTasks[value.recording.id] == nil {
                 let recording = value.recording
-                syncTasks[recording.id] = Task { [weak self] in
+                self.syncTasks[recording.id] = Task { [weak self] in
                     guard let self else { return }
-                    defer { self.syncTasks[recording.id] = nil }
+                    defer {
+                        self.syncTasks[recording.id] = nil
+                        if self.syncTasks.isEmpty { self.endBackground() }
+                    }
                     do { _ = try await self.download(recording) } catch { self.errorMessage = error.localizedDescription }
                 }
             }
-            for value in local.values where value.pendingTranscript != nil {
-                do { try await uploadTranscript(value.recording.id) } catch { errorMessage = error.localizedDescription }
+            for value in self.local.values where value.pendingTranscript != nil {
+                do { try await self.uploadTranscript(value.recording.id) } catch { self.errorMessage = error.localizedDescription }
             }
         }
     }
@@ -376,7 +385,11 @@ enum RecordingError: LocalizedError {
         defer { syncTasks[call.id] = nil; if syncTasks.isEmpty { endBackground() } }
         var endDeadline: ContinuousClock.Instant?
         while !Task.isCancelled, identity() == call.routerId {
-            if activeCall != call.id { if endDeadline == nil { endDeadline = .now.advanced(by: .seconds(30)) }; if ContinuousClock.now >= endDeadline! { return } }
+            if activeCall != call.id {
+                let deadline = endDeadline ?? .now.advanced(by: .seconds(30))
+                endDeadline = deadline
+                if ContinuousClock.now >= deadline { return }
+            }
             do {
                 try prepare(call.routerId)
                 let page = try await remote.history(offset: 0)

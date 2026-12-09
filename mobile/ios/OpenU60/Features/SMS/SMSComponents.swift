@@ -68,8 +68,7 @@ struct CodeChip: View {
 extension SMSConversation {
     /// The service brand from the newest signed incoming message, as in 【京东】.
     var brand: String? {
-        messages.last { $0.tag.isIncoming && SMSParser.senderBrand(in: $0.content) != nil }
-            .flatMap { SMSParser.senderBrand(in: $0.content) }
+        messages.last { $0.tag.isIncoming && $0.senderBrand != nil }?.senderBrand
     }
     /// Who the thread is with: the contact saved for the number, else the service brand.
     @MainActor var senderName: String? { ContactDirectory.shared.name(for: number) ?? brand }
@@ -151,20 +150,27 @@ final class CopiedCodes {
     private static let defaultsKey = "copied_code_messages"
     /// Old entries fall off; codes are only worth marking for a while.
     private static let limit = 500
-    private var keys: [String]
+    @ObservationIgnored private var order: [String]
+    private var keySet: Set<String>
 
     private init() {
-        keys = UserDefaults.standard.stringArray(forKey: Self.defaultsKey) ?? []
+        let saved = UserDefaults.standard.stringArray(forKey: Self.defaultsKey) ?? []
+        order = saved
+        keySet = Set(saved)
     }
 
-    func contains(_ message: SMSMessage) -> Bool { keys.contains(message.storageKey) }
+    func contains(_ message: SMSMessage) -> Bool { keySet.contains(message.storageKey) }
 
     func insert(_ message: SMSMessage) {
         let key = message.storageKey
-        guard !keys.contains(key) else { return }
-        keys.append(key)
-        if keys.count > Self.limit { keys.removeFirst(keys.count - Self.limit) }
-        UserDefaults.standard.set(keys, forKey: Self.defaultsKey)
+        guard keySet.insert(key).inserted else { return }
+        order.append(key)
+        if order.count > Self.limit {
+            let overflow = order.count - Self.limit
+            for dropped in order.prefix(overflow) { keySet.remove(dropped) }
+            order.removeFirst(overflow)
+        }
+        UserDefaults.standard.set(order, forKey: Self.defaultsKey)
     }
 }
 

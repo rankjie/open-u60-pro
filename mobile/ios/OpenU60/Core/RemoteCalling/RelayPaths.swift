@@ -203,6 +203,15 @@ final class RelayPaths {
 
     static let probeTimeout: TimeInterval = 4
 
+    private static let probeSession: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = probeTimeout
+        config.timeoutIntervalForResource = probeTimeout + 1
+        return URLSession(configuration: config)
+    }()
+
     /// An authenticated status request: the whole path to the service, not only the first hop.
     static func status(_ base: URL, _ token: String) async -> PathProbe {
         var request = URLRequest(url: base.appending(path: "v1/status"), timeoutInterval: probeTimeout)
@@ -210,7 +219,7 @@ final class RelayPaths {
         let started = ContinuousClock.now
         let response: URLResponse
         do {
-            (_, response) = try await URLSession.shared.data(for: request)
+            (_, response) = try await probeSession.data(for: request)
         } catch let error as URLError where error.code == .timedOut {
             return .failed("No answer within \(Int(probeTimeout)) s")
         } catch {

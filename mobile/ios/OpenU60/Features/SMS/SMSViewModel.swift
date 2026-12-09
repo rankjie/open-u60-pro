@@ -25,10 +25,12 @@ final class SMSViewModel {
     var isSending = false
     /// Push deliveries update this through the same state as list reads, so the tab badge moves
     /// the moment a message arrives.
-    var unreadCount: Int { conversations.reduce(0) { $0 + $1.unreadCount } }
+    private(set) var unreadCount: Int = 0
+    private(set) var unreadCodeCount: Int = 0
+    private(set) var showsLine: Bool = false
     var error: String?
 
-    private struct Inbox: Codable {
+    private struct Inbox: Codable, Sendable {
         let messages: [SMSMessage]
         let capacity: SMSCapacity
         var events: [UUID]? = nil
@@ -51,6 +53,7 @@ final class SMSViewModel {
     private(set) var needsReconciliation = true
     private var refreshAgain = false
     private var refreshTask: Task<Void, Never>?
+    private var mmsTasks: [UUID: Task<Void, Never>] = [:]
     private var cacheNeedsSave = true
 
     init(client: any SMSRemote, identity: @escaping () -> UUID?,
@@ -65,11 +68,14 @@ final class SMSViewModel {
         let selected = identity()
         guard selected != routerID else { return }
         refreshTask?.cancel(); refreshTask = nil
+        for task in mmsTasks.values { task.cancel() }
+        mmsTasks.removeAll()
         routerID = selected; requestID = nil; isLoading = false; refreshAgain = false
         lastRefresh = nil; error = nil
         events = []; parts = []; deleted = [:]; complete = false; needsReconciliation = true
         cacheNeedsSave = true
         allMessages = []; conversations = []; capacity = .empty
+        unreadCount = 0; unreadCodeCount = 0; showsLine = false
         guard let selected else { return }
         do {
             if let saved = try cache.load(routerID: selected) {
@@ -84,19 +90,64 @@ final class SMSViewModel {
     @discardableResult private func setMessages(_ messages: [SMSMessage]) -> Bool {
         guard allMessages != messages else { return false }
         let changed = allMessages.reconcile(with: messages)
-        if changed { conversations.reconcile(with: SMSParser.groupIntoConversations(allMessages)) }
+        if changed {
+            conversations.reconcile(with: SMSParser.groupIntoConversations(allMessages))
+            recomputeMetrics()
+        }
         return changed
+    }
+
+    private func recomputeMetrics() {
+        unreadCount = conversations.reduce(0) { $0 + $1.unreadCount }
+        unreadCodeCount = allMessages.reduce(0) { $0 + ($1.tag == .unread && $1.verificationCode != nil ? 1 : 0) }
+        var lines = Set<String>()
+        for msg in allMessages {
+            if let iccid = msg.line?.iccid {
+                lines.insert(iccid)
+                if lines.count > 1 { break }
+            }
+        }
+        showsLine = lines.count > 1
+    }
+
+    private func makeSnapshot() -> Inbox {
+        Inbox(messages: allMessages, capacity: capacity, events: events, parts: parts,
+              deleted: deleted, refreshedAt: lastRefresh, complete: complete)
     }
 
     private func saveCache() {
         guard let routerID, identity() == routerID else { return }
         cacheNeedsSave = true
         do {
-            try cache.save(Inbox(messages: allMessages, capacity: capacity, events: events, parts: parts,
-                deleted: deleted, refreshedAt: lastRefresh, complete: complete), routerID: routerID)
+            try cache.save(makeSnapshot(), routerID: routerID)
             cacheNeedsSave = false
         }
         catch { self.error = "Could not save messages on this iPhone: \(error.localizedDescription)" }
+    }
+
+    /// Encodes and atomically writes the inbox snapshot off the main actor while awaiting
+    /// completion so callers never observe a stale cache on immediate reload.
+    private func saveCacheOffMain() async {
+        guard let routerID, identity() == routerID else { return }
+        cacheNeedsSave = true
+        let snapshot = makeSnapshot()
+        let store = cache
+        do {
+            try await Task.detached(priority: .utility) {
+                try store.save(snapshot, routerID: routerID)
+            }.value
+            if self.routerID == routerID { cacheNeedsSave = false }
+        } catch {
+            if !error.isCancellation, self.routerID == routerID {
+                self.error = "Could not save messages on this iPhone: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    func stop() {
+        refreshTask?.cancel(); refreshTask = nil
+        for task in mmsTasks.values { task.cancel() }
+        mmsTasks.removeAll()
     }
 
     // MARK: - Fetch
@@ -186,7 +237,7 @@ final class SMSViewModel {
                 if let cap, capacityChanged { capacity = cap }
                 lastRefresh = Date()
                 complete = true; needsReconciliation = false
-                if messagesChanged || capacityChanged || cacheNeedsSave { saveCache() }
+                if messagesChanged || capacityChanged || cacheNeedsSave { await saveCacheOffMain() }
             } catch {
                 _ = await capacityResult
                 guard identity() == router, requestID == id else { loadCached(); return }
@@ -280,7 +331,7 @@ final class SMSViewModel {
             let deleted = Set(ids)
             for message in allMessages where deleted.contains(message.id) { self.deleted[message.storageKey] = Date() }
             setMessages(allMessages.filter { !deleted.contains($0.id) })
-            saveCache()
+            await saveCacheOffMain()
             logger.info("SMS deletion confirmed")
             await refresh()
         } catch {
@@ -310,21 +361,26 @@ final class SMSViewModel {
             return .needsRoamingConfirmation
         }
         updateMMS(id) { $0.status = .downloading; $0.error = nil }
-        Task { await followMMS(id) }
+        mmsTasks[id]?.cancel()
+        mmsTasks[id] = Task { [weak self] in
+            guard let self else { return }
+            defer { self.mmsTasks[id] = nil }
+            await self.followMMS(id)
+        }
         return .started
     }
 
     /// Polls a download until the router reports its outcome.
     private func followMMS(_ id: UUID) async {
         let deadline = Date().addingTimeInterval(240)
-        while Date() < deadline {
-            try? await Task.sleep(for: .seconds(2))
+        while !Task.isCancelled && Date() < deadline {
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
             guard let data = try? await client.getJSON("/api/mms/\(id.uuidString)", retryOnUnauthorized: true),
                   let info = try? MMSInfo.decode(data), info.status != .downloading else { continue }
             updateMMS(id) { $0 = info }
             return
         }
-        await refresh()
+        if !Task.isCancelled { await refresh() }
     }
 
     private func updateMMS(_ id: UUID, _ change: (inout MMSInfo) -> Void) {
@@ -374,11 +430,13 @@ final class SMSViewModel {
                 let msg = allMessages[i]
                 allMessages[i] = SMSMessage(
                     id: msg.id, number: msg.number, content: msg.content,
-                    date: msg.date, tag: .read, groupId: msg.groupId, memStore: msg.memStore, line: msg.line
+                    date: msg.date, tag: .read, groupId: msg.groupId, memStore: msg.memStore,
+                    line: msg.line, mms: msg.mms
                 )
             }
             conversations.reconcile(with: SMSParser.groupIntoConversations(allMessages))
-            saveCache()
+            recomputeMetrics()
+            await saveCacheOffMain()
         } catch {
             guard !error.isCancellation else { return }
             logger.warning("markAsRead: \(error.localizedDescription)")

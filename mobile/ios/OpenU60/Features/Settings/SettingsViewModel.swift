@@ -57,36 +57,68 @@ final class SettingsViewModel {
 
         let startingIP = committedGatewayIP
         let candidates = ["192.168.0.1", "192.168.1.1", "192.168.2.1", "10.0.0.1"]
-        for ip in candidates {
-            if Task.isCancelled { break }
-            client.baseURL = Self.agentURL(for: ip)
-            if await client.ping(), await isAgentReachable() {
-                gatewayIP = ip
-                return
+
+        // Probe every candidate concurrently without mutating `client.baseURL` mid-probe
+        // (changing `client.baseURL` resets AppModel/SessionKey and tears down TabBarView).
+        // Never sends stored credentials to unverified hosts.
+        let reachable = await withTaskGroup(of: (Int, String)?.self) { group in
+            for (index, ip) in candidates.enumerated() {
+                group.addTask {
+                    await Self.probeAgent(ip: ip) ? (index, ip) : nil
+                }
             }
+            var found: [(Int, String)] = []
+            for await match in group {
+                if let match { found.append(match) }
+            }
+            return found.min(by: { $0.0 < $1.0 })?.1
         }
 
-        // Nothing answered: point the client back at the committed address rather than leaving it
-        // stranded on the last candidate we probed. If the user committed a different address
-        // while we were probing, that one is now the committed address and it wins — along with
-        // the failure notice, which would be about a search they have already moved past.
-        client.baseURL = Self.agentURL(for: committedGatewayIP)
+        guard !Task.isCancelled else { return }
+        if let ip = reachable {
+            gatewayIP = ip
+            return
+        }
         detectionFailed = committedGatewayIP == startingIP
     }
 
-    /// `ping()` only proves *something* is listening on the port. Confirm it speaks the agent's
-    /// API: either it answers with the JSON envelope, or it rejects us for lack of a session.
-    ///
-    /// Session recovery is suppressed for the probe. Port 9090 is a common default for unrelated
-    /// services, and any of them would answer 401 here; letting the client's hook run would POST
-    /// the stored router password to whatever host happened to reply.
-    private func isAgentReachable() async -> Bool {
+    /// Confirms that `ip:9090` speaks the zte-agent API without sending credentials.
+    private nonisolated static func probeAgent(ip: String) async -> Bool {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 2
+        config.timeoutIntervalForResource = 2.5
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        guard let identityURL = URL(string: "\(agentURL(for: ip))/api/identity") else { return false }
         do {
-            _ = try await client.getJSON("/api/device", retryOnUnauthorized: false)
-            return true
+            let (data, response) = try await session.data(from: identityURL)
+            if let http = response as? HTTPURLResponse, http.statusCode == 200,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               json["ok"] as? Bool == true,
+               let payload = json["data"] as? [String: Any],
+               payload["protocol"] as? Int == 1 {
+                return true
+            }
         } catch {
-            return error.isUnauthorized
+            return false
         }
+
+        // Fallback for older agent builds without /api/identity: 200 JSON envelope or 401 unauthorized.
+        guard let deviceURL = URL(string: "\(agentURL(for: ip))/api/device") else { return false }
+        do {
+            let (data, response) = try await session.data(from: deviceURL)
+            guard let http = response as? HTTPURLResponse else { return false }
+            if http.statusCode == 401 { return true }
+            if http.statusCode == 200,
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               json["ok"] is Bool {
+                return true
+            }
+        } catch {}
+        return false
     }
 
     private func applyGatewayIfValid() {
@@ -97,7 +129,7 @@ final class SettingsViewModel {
         client.baseURL = Self.agentURL(for: trimmed)
     }
 
-    private static func agentURL(for ip: String) -> String {
+    private nonisolated static func agentURL(for ip: String) -> String {
         "http://\(ip):9090"
     }
 

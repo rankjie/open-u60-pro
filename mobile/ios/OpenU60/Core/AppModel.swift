@@ -101,5 +101,7 @@ final class RouterSession {
         panda.stop()
         dashboard.stopPolling()
         usb.stopPolling()
+        messages.stop()
+        recordings.stop()
     }
 }

@@ -1,8 +1,8 @@
 import SwiftUI
-import Combine
 
 struct SMSListView: View {
     @Environment(SMSNotificationManager.self) private var notifications
+    @Environment(\.scenePhase) private var scenePhase
     var viewModel: SMSViewModel
     let client: AgentClient
     let authManager: AuthManager
@@ -12,27 +12,12 @@ struct SMSListView: View {
     @State private var searchText = ""
     /// Codes first: reading a code is what Messages is opened for most.
     @State private var tab: Tab = .codes
+    @State private var isVisible = false
 
     fileprivate enum Tab: Hashable { case codes, all }
 
-
     /// Reference point every row's relative timestamp is measured from.
     @State private var now = Date()
-
-    /// One coarse ticker for the whole list instead of a per-row `Text(_, style: .relative)`
-    /// timer — minute-granularity labels don't need a faster cadence. Held in `@State` so it
-    /// survives body re-evaluation; `.common` mode keeps it running while scrolling.
-    @State private var ticker = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
-
-    private var filteredConversations: [SMSConversation] {
-        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return viewModel.conversations }
-        return viewModel.conversations.filter { conversation in
-            conversation.number.localizedCaseInsensitiveContains(query)
-                || conversation.senderName?.localizedCaseInsensitiveContains(query) == true
-                || conversation.messages.contains { $0.content.localizedCaseInsensitiveContains(query) }
-        }
-    }
 
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
@@ -44,15 +29,21 @@ struct SMSListView: View {
             } detail: {
                 if let route = messagePath.last,
                    let conversation = MessageRoute.conversation(for: route, in: viewModel.conversations) {
-                    NavigationStack { SMSConversationView(viewModel: viewModel, conversation: conversation) }
-                        .id(conversation.id)
+                    NavigationStack {
+                        SMSConversationView(viewModel: viewModel, conversation: conversation)
+                            .toolbar { inboxActions }
+                    }
+                    .id(conversation.id)
                 } else {
-                    ContentUnavailableView("No conversation selected", systemImage: "message")
+                    NavigationStack {
+                        ContentUnavailableView("No conversation selected", systemImage: "message")
+                            .toolbar { inboxActions }
+                    }
                 }
             }
         } else {
             NavigationStack(path: $messagePath) {
-                inbox.navigationDestination(for: String.self) { route in
+                inbox.toolbar { inboxActions }.navigationDestination(for: String.self) { route in
                     if let conversation = MessageRoute.conversation(for: route, in: viewModel.conversations) {
                         SMSConversationView(viewModel: viewModel, conversation: conversation)
                     }
@@ -61,17 +52,38 @@ struct SMSListView: View {
         }
     }
 
+    /// Declared on the detail column in a split view: only that column's items join the
+    /// Duo's side bar, where the tabs already are.
+    @ToolbarContentBuilder
+    private var inboxActions: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            NavigationLink {
+                MessageSettingsView(client: client, authManager: authManager)
+            } label: {
+                Label("Message settings", systemImage: "gearshape")
+            }
+            .labelStyle(.iconOnly)
+        }
+        ToolbarItem(placement: .primaryAction) {
+            Button("New Message", systemImage: "square.and.pencil") { showCompose = true }
+                .accessibilityIdentifier("sms-compose")
+        }
+    }
+
     private var selection: Binding<String?> {
         Binding(get: { messagePath.last }, set: { messagePath = $0.map { [$0] } ?? [] })
     }
 
     private var inbox: some View {
+        let query = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let entries = CodeEntry.all(in: viewModel.allMessages, matching: query)
+        let conversations = filteredConversations(matching: query)
         // Pages, so a horizontal swipe moves between Codes and All as well as the segments.
-        TabView(selection: $tab) {
-            codeList
+        return TabView(selection: $tab) {
+            codeList(entries)
                 .overlay {
-                    if codeEntries.isEmpty && !viewModel.conversations.isEmpty {
-                        if searchText.isEmpty {
+                    if entries.isEmpty && !viewModel.conversations.isEmpty {
+                        if query.isEmpty {
                             ContentUnavailableView("No Codes", systemImage: "key")
                         } else {
                             ContentUnavailableView.search(text: searchText)
@@ -79,9 +91,9 @@ struct SMSListView: View {
                     }
                 }
                 .tag(Tab.codes)
-            threadList
+            threadList(conversations)
                 .overlay {
-                    if filteredConversations.isEmpty && !searchText.isEmpty {
+                    if conversations.isEmpty && !query.isEmpty {
                         ContentUnavailableView.search(text: searchText)
                     }
                 }
@@ -92,25 +104,8 @@ struct SMSListView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .principal) {
-                InboxTabPicker(tab: $tab, unreadCodes: unreadCodes, unreadAll: viewModel.unreadCount)
+                InboxTabPicker(tab: $tab, unreadCodes: viewModel.unreadCodeCount, unreadAll: viewModel.unreadCount)
                     .accessibilityIdentifier("sms-tab")
-            }
-            ToolbarItem(placement: .topBarLeading) {
-                NavigationLink {
-                    MessageSettingsView(client: client, authManager: authManager)
-                } label: {
-                    Label("Message settings", systemImage: "gearshape")
-                }
-                .labelStyle(.iconOnly)
-            }
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    showCompose = true
-                } label: {
-                    Image(systemName: "square.and.pencil")
-                }
-                .accessibilityLabel("New Message")
-                .accessibilityIdentifier("sms-compose")
             }
         }
         .searchable(text: $searchText, prompt: "Search messages")
@@ -132,7 +127,21 @@ struct SMSListView: View {
                 if viewModel.conversations.contains(where: { $0.id == id }) { messagePath = [id] }
             }
         }
-        .onReceive(ticker) { now = $0 }
+        .onAppear {
+            isVisible = true
+            now = Date()
+        }
+        .onDisappear {
+            isVisible = false
+        }
+        .task(id: isVisible && scenePhase == .active) {
+            guard isVisible && scenePhase == .active else { return }
+            now = Date()
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(30)) } catch { return }
+                now = Date()
+            }
+        }
         .task(id: notifications.openRevision) {
             if let id = notifications.takeOpenMessageID(), let messageID = Int(id),
                let conversation = viewModel.conversations.first(where: { $0.messages.contains { $0.id == messageID } }) {
@@ -141,12 +150,51 @@ struct SMSListView: View {
         }
     }
 
+    private func filteredConversations(matching query: String) -> [SMSConversation] {
+        guard !query.isEmpty else { return viewModel.conversations }
+        return viewModel.conversations.filter { conversation in
+            conversation.number.localizedCaseInsensitiveContains(query)
+                || conversation.senderName?.localizedCaseInsensitiveContains(query) == true
+                || conversation.messages.contains { $0.content.localizedCaseInsensitiveContains(query) }
+        }
+    }
+
     /// Selection drives the split view only; on a phone a selection binding would swallow
     /// the row tap instead of pushing the conversation.
     private var listSelection: Binding<String?>? { horizontalSizeClass == .regular ? selection : nil }
 
-    private var threadList: some View {
+    @ViewBuilder
+    private var storageWarningSection: some View {
+        let cap = viewModel.capacity
+        if cap.isNVFull || cap.isNVNearlyFull {
+            Section {
+                HStack(alignment: .top, spacing: 10) {
+                    Image(systemName: cap.isNVFull ? "exclamationmark.triangle.fill" : "exclamationmark.circle.fill")
+                        .foregroundStyle(cap.isNVFull ? .red : .orange)
+                        .imageScale(.medium)
+                        .padding(.top, 2)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(cap.isNVFull
+                             ? "Router SMS storage full (\(cap.nvUsed)/\(cap.nvTotal))"
+                             : "Router SMS storage nearly full (\(cap.nvUsed)/\(cap.nvTotal))")
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(cap.isNVFull ? .red : .orange)
+                        Text(cap.isNVFull
+                             ? "New SMS messages are rejected by the U60 until old messages are deleted."
+                             : "Delete old messages soon — the U60 stops receiving SMS when full.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+    }
+
+    private func threadList(_ conversations: [SMSConversation]) -> some View {
         List(selection: listSelection) {
+            storageWarningSection
+
             if let error = viewModel.error {
                 Section {
                     Text(error)
@@ -156,9 +204,8 @@ struct SMSListView: View {
             }
 
             Section {
-                // Only distinct known lines; old messages without a line snapshot do not count.
-                let showsLine = Set(viewModel.allMessages.compactMap { $0.line?.iccid }).count > 1
-                ForEach(filteredConversations) { conversation in
+                let showsLine = viewModel.showsLine
+                ForEach(conversations) { conversation in
                     NavigationLink(value: conversation.id) {
                         SMSConversationRow(conversation: conversation, now: now, showsLine: showsLine)
                     }
@@ -175,23 +222,17 @@ struct SMSListView: View {
             }
         }
         .listStyle(.plain)
-        .animation(.default, value: filteredConversations.map(\.id))
+        .animation(.default, value: conversations.map(\.id))
     }
 
-    private var unreadCodes: Int {
-        viewModel.allMessages.reduce(0) { $0 + ($1.tag == .unread && $1.verificationCode != nil ? 1 : 0) }
-    }
-
-    private var codeEntries: [CodeEntry] {
-        CodeEntry.all(in: viewModel.allMessages, matching: searchText.trimmingCharacters(in: .whitespacesAndNewlines))
-    }
-
-    private var codeList: some View {
+    private func codeList(_ entries: [CodeEntry]) -> some View {
         List(selection: listSelection) {
+            storageWarningSection
+
             if let error = viewModel.error {
                 Section { Text(error).foregroundStyle(.red).font(.caption) }
             }
-            ForEach(CodePeriod.group(codeEntries, now: now)) { period in
+            ForEach(CodePeriod.group(entries, now: now)) { period in
                 Section(period.title) {
                     ForEach(period.entries) { entry in
                         NavigationLink(value: entry.route) {
@@ -208,7 +249,7 @@ struct SMSListView: View {
             }
         }
         .listStyle(.plain)
-        .animation(.default, value: codeEntries.map(\.id))
+        .animation(.default, value: entries.map(\.id))
     }
 }
 

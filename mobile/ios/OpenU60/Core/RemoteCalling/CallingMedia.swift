@@ -21,9 +21,13 @@ protocol CallingMediaConnection: AnyObject {
     func close()
 }
 
+extension RTCPeerConnectionFactory {
+    static let openU60Shared = RTCPeerConnectionFactory()
+}
+
 @MainActor
 final class CallingMedia: NSObject, CallingMediaConnection {
-    private let factory = RTCPeerConnectionFactory()
+    private let factory = RTCPeerConnectionFactory.openU60Shared
     private var connection: RTCPeerConnection?
     private var audioTrack: RTCAudioTrack?
     private var pendingCandidates: [CallingICECandidate] = []

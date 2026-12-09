@@ -40,14 +40,14 @@ final class MobileNetworkViewModel {
         isLoading = true
         message = nil
 
-        await fetchAirplaneMode()
-
         do {
+            async let airplaneTask: Void = fetchAirplaneMode()
             async let wwanCall = client.getJSON("/api/modem/data")
             async let netInfoCall = client.getJSON("/api/network/signal")
 
             let wwanData = try await wwanCall
             let netInfoData = try await netInfoCall
+            await airplaneTask
 
             let wwan = MobileNetworkParser.parseWWAN(wwanData)
             let netSelectMode = MobileNetworkParser.parseNetInfo(netInfoData)
@@ -94,7 +94,7 @@ final class MobileNetworkViewModel {
 
             // Poll to confirm the state actually changed
             for _ in 0..<3 {
-                try? await Task.sleep(for: .seconds(2))
+                try await Task.sleep(for: .seconds(2))
                 let wwanData = try await client.getJSON("/api/modem/data")
                 let wwan = MobileNetworkParser.parseWWAN(wwanData)
                 config.connectStatus = wwan.connectStatus
@@ -143,7 +143,7 @@ final class MobileNetworkViewModel {
 
             // Poll to confirm
             for _ in 0..<5 {
-                try? await Task.sleep(for: .seconds(2))
+                try await Task.sleep(for: .seconds(2))
                 let wwanData = try await client.getJSON("/api/modem/data")
                 let wwan = MobileNetworkParser.parseWWAN(wwanData)
                 if wwan.connectMode == selectedConnectMode && (wwan.roamEnable != 0) == selectedRoaming {
@@ -180,7 +180,7 @@ final class MobileNetworkViewModel {
             let _ = try await client.postJSON("/api/modem/scan")
 
             for _ in 0..<30 {
-                try? await Task.sleep(for: .seconds(2))
+                try await Task.sleep(for: .seconds(2))
                 let statusData = try await client.getJSON("/api/modem/scan/status")
                 let status = MobileNetworkParser.parseScanStatus(statusData)
                 if status == "done" || status == "complete" || status == "2" {
@@ -211,7 +211,7 @@ final class MobileNetworkViewModel {
             let _ = try await client.postJSON("/api/modem/register", body: ["m_mcc_mnc": mccMnc, "m_rat": rat])
 
             for _ in 0..<15 {
-                try? await Task.sleep(for: .seconds(2))
+                try await Task.sleep(for: .seconds(2))
                 let resultData = try await client.getJSON("/api/modem/register/result")
                 let result = MobileNetworkParser.parseRegisterResult(resultData)
                 if result == "success" || result == "1" {
@@ -275,7 +275,7 @@ final class MobileNetworkViewModel {
                     throw NSError(domain: "", code: -1, userInfo: [NSLocalizedDescriptionKey: "Modem online failed after retry"])
                 }
                 showMessage("Airplane mode disabled — signal recovering...", isError: false)
-                try? await Task.sleep(for: .seconds(2))
+                try await Task.sleep(for: .seconds(2))
                 await refresh()
             }
         } catch {

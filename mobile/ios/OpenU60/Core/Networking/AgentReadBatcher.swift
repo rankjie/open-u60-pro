@@ -41,7 +41,7 @@ final class AgentReadBatcher {
                     dispatch()
                 } else if flush == nil {
                     flush = Task { [weak self, window] in
-                        try? await Task.sleep(for: window)
+                        do { try await Task.sleep(for: window) } catch { return }
                         self?.dispatch()
                     }
                 }
@@ -72,7 +72,10 @@ final class AgentReadBatcher {
         }
         let results: [String: AgentHTTPResponse]
         do {
-            results = try Self.decode(try await batch(paths), paths: paths)
+            let raw = try await batch(paths)
+            results = try await Task.detached(priority: .userInitiated) {
+                try Self.decode(raw, paths: paths)
+            }.value
         } catch AgentError.serverError(let code) where code == "not found" || code == "agent_response_too_large" {
             // An agent without the route; or a combined answer too large for the relay limit.
             if code == "not found" { unsupported.insert(scope) }

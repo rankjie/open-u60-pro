@@ -59,13 +59,13 @@ final class AgentTransport {
     }
 
     /// One connection pool for every request to the agent. tiny_http parks a worker thread per
-    /// open connection, so the pool stays at the agent's thread count instead of iOS's six per
-    /// host per session; keep-alive then reuses those sockets across ticks.
+    /// open connection, so the pool stays within the agent's worker pool instead of overwhelming it;
+    /// keep-alive reuses those sockets across ticks.
     nonisolated static func makeSession() -> URLSession {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.httpMaximumConnectionsPerHost = 4
+        config.httpMaximumConnectionsPerHost = 6
         config.timeoutIntervalForRequest = 20
         config.timeoutIntervalForResource = 22
         return URLSession(configuration: config)
@@ -76,13 +76,9 @@ final class AgentTransport {
          network: @escaping @MainActor () -> LocalNetworkState = { LocalNetworkState(lan: true, generation: 0) }) {
         self.network = network
         self.load = load ?? { request, limit in
-            let (bytes, response) = try await session.bytes(for: request)
+            let (data, response) = try await session.data(for: request)
             guard let response = response as? HTTPURLResponse else { throw AgentError.serverUnreachable }
-            var data = Data()
-            for try await byte in bytes {
-                guard data.count < limit else { throw AgentError.decodingError("Agent response exceeds the size limit") }
-                data.append(byte)
-            }
+            guard data.count <= limit else { throw AgentError.decodingError("Agent response exceeds the size limit") }
             return AgentHTTPResponse(status: response.statusCode, data: data)
         }
     }
@@ -166,13 +162,11 @@ final class AgentTransport {
                 }
                 throw AgentError.serverError(code ?? "Relay HTTP \(response.status)")
             }
-            guard let value = try JSONSerialization.jsonObject(with: response.data) as? [String: Any],
-                  value["requestId"] as? String == id, let status = value["status"] as? Int,
-                  (200...599).contains(status), let body = value["body"] as? String,
-                  let data = Data(base64Encoded: body), data.count <= 524288,
-                  data.base64EncodedString() == body else { throw AgentError.decodingError("Invalid agent relay response") }
+            let decoded = try await Task.detached(priority: .userInitiated) {
+                try Self.decodeRelayResponse(response.data, expectedID: id)
+            }.value
             route = .relay
-            return AgentHTTPResponse(status: status, data: data)
+            return decoded
         } catch {
             if Self.isConnectionFailure(error) {
                 route = .unavailable
@@ -231,8 +225,21 @@ final class AgentTransport {
         probe = (key, task)
         defer { if probe?.key == key { probe = nil } }
         let result = try await task.value
-        cached = (key, result, .now.advanced(by: .seconds(result == nil ? 2 : 3)), generation)
+        // Cache negative LAN probes for 60s (invalidated instantly on network generation change)
+        // so remote Wi-Fi does not stall 1.25s on every poll tick; positive probes stay fresh for 15s
+        // and invalidate immediately on any local transport error.
+        cached = (key, result, .now.advanced(by: .seconds(result == nil ? 60 : 15)), generation)
         return result
+    }
+
+    private nonisolated static func decodeRelayResponse(_ rawData: Data, expectedID: String) throws -> AgentHTTPResponse {
+        guard let value = try JSONSerialization.jsonObject(with: rawData) as? [String: Any],
+              value["requestId"] as? String == expectedID, let status = value["status"] as? Int,
+              (200...599).contains(status), let body = value["body"] as? String,
+              let data = Data(base64Encoded: body), data.count <= 524288 else {
+            throw AgentError.decodingError("Invalid agent relay response")
+        }
+        return AgentHTTPResponse(status: status, data: data)
     }
 
     /// A local acknowledgement is queue admission; CallKit still waits for the canonical result.

@@ -127,6 +127,20 @@ struct SMSParserTests {
         }
         precondition(ContactDirectory.key("12") == nil, "Too short to identify anyone")
         print("SMSParserTests: contact number matching passed")
+        // Real U60 Pro firmware reports sms_nvused_total=0 even when sms_nv_rev_total=100 (full).
+        let u60Full = SMSParser.parseCapacity([
+            "sms_nv_total": 100, "sms_nvused_total": 0,
+            "sms_nv_rev_total": 100, "sms_nv_send_total": 0, "sms_nv_draftbox_total": 0
+        ])
+        precondition(u60Full.nvUsed == 100 && u60Full.nvTotal == 100 && u60Full.isNVFull && u60Full.isNVNearlyFull)
+        let u60Near = SMSParser.parseCapacity([
+            "sms_nv_total": 100, "sms_nvused_total": 0,
+            "sms_nv_rev_total": 85, "sms_nv_send_total": 5, "sms_nv_draftbox_total": 0
+        ])
+        precondition(u60Near.nvUsed == 90 && !u60Near.isNVFull && u60Near.isNVNearlyFull)
+        let u60Ok = SMSParser.parseCapacity(["sms_nv_total": 100, "sms_nvused_total": 50])
+        precondition(u60Ok.nvUsed == 50 && !u60Ok.isNVFull && !u60Ok.isNVNearlyFull)
+        print("SMSParserTests: U60 SMS capacity & full/near-full detection passed")
     }
 
     private static func message(_ body: String) -> SMSMessage {

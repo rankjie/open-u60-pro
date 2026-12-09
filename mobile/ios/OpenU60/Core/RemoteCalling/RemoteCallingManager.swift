@@ -134,7 +134,10 @@ final class RemoteCallingManager: NSObject {
     @ObservationIgnored private var managementPeer: (any ManagementPeerConnection)?
     @ObservationIgnored private var peerSessionID: UUID?
     @ObservationIgnored private var peerLease: Task<Void, Never>?
+    @ObservationIgnored private var peerProbeTask: Task<Void, Never>?
     @ObservationIgnored private var peerRetryAfter: ContinuousClock.Instant = .now
+    @ObservationIgnored private var peerConsecutiveFailures = 0
+    @ObservationIgnored private var peerNetworkGeneration = -1
     @ObservationIgnored private var peerSupported = false
     @ObservationIgnored private let logger = Logger(subsystem: "com.beexio.openu60", category: "RemoteCalling")
 
@@ -474,8 +477,9 @@ final class RemoteCallingManager: NSObject {
             var delay = 1
             while !Task.isCancelled, let credentials = self.credentials {
                 do {
-                    // Every attempt re-measures the paths; a door forwards to the same service.
-                    let base = await self.paths.select(server: serverBase(credentials), token: credentials.phoneToken,
+                    // Every attempt re-measures the paths against the real HTTPS server URL;
+                    // passing the loopback door URL here would break Direct HTTPS fallback.
+                    let base = await self.paths.select(server: credentials.serverURL, token: credentials.phoneToken,
                                                        doors: self.doors, preference: self.pathPreference)
                     guard self.connectionGeneration == generation, !Task.isCancelled else { return }
                     var url = base.appending(path: "v1/socket")
@@ -559,6 +563,22 @@ final class RemoteCallingManager: NSObject {
     func peerManagementRequest(_ data: Data, id: UUID, timeout: TimeInterval) async throws -> AgentHTTPResponse? {
         guard isConnected, routerOnline, peerSupported, timeout > 1 else { return nil }
         let generation = connectionGeneration
+        let netGen = LocalNetworkPath.shared.state.generation
+        if peerNetworkGeneration != netGen {
+            peerNetworkGeneration = netGen
+            peerConsecutiveFailures = 0
+            peerRetryAfter = .now
+        }
+        if let peer = managementPeer, peer.isReady, let sessionID = peerSessionID {
+            peerConsecutiveFailures = 0
+            managementPeerStatus = "Connected"
+            do { return try await peer.request(data, id: id, timeout: min(4, timeout / 2)) }
+            catch {
+                if error is URLError, !error.isCancellation, peerSessionID == sessionID { closeManagementPeer(retry: true, notify: true) }
+                throw error
+            }
+        }
+        let backgroundRetry = peerConsecutiveFailures > 0
         if peerSessionID == nil {
             guard .now >= peerRetryAfter else { return nil }
             let sessionID = UUID()
@@ -572,10 +592,24 @@ final class RemoteCallingManager: NSObject {
                 if let calling = error as? CallingError, case .disconnected = calling { return nil }
                 throw error
             }
+            if backgroundRetry {
+                // Previous punch failed (e.g. symmetric NAT/CGNAT): probe asynchronously so
+                // this request falls through to Relay immediately with zero stall.
+                peerProbeTask?.cancel()
+                peerProbeTask = Task { @MainActor [weak self] in
+                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    guard let self, self.peerSessionID == sessionID, self.managementPeer?.isReady != true else { return }
+                    self.closeManagementPeer(retry: true, notify: true)
+                }
+                return nil
+            }
+        } else if backgroundRetry {
+            // A background punch retry is already in progress; don't stall the caller.
+            return nil
         }
         guard connectionGeneration == generation else { throw CancellationError() }
         guard let sessionID = peerSessionID else { return nil }
-        let until = ContinuousClock.now.advanced(by: .seconds(min(4, timeout / 2)))
+        let until = ContinuousClock.now.advanced(by: .seconds(min(1.5, timeout / 2)))
         while peerSessionID == sessionID, managementPeer?.isReady != true, .now < until {
             try await Task.sleep(for: .milliseconds(25))
         }
@@ -584,6 +618,7 @@ final class RemoteCallingManager: NSObject {
             if peerSessionID == sessionID { closeManagementPeer(retry: true, notify: true) }
             return nil
         }
+        peerConsecutiveFailures = 0
         managementPeerStatus = "Connected"
         do { return try await peer.request(data, id: id, timeout: min(4, timeout / 2)) }
         catch {
@@ -596,7 +631,15 @@ final class RemoteCallingManager: NSObject {
         peerSessionID = nil
         managementPeer?.close(); managementPeer = nil
         peerLease?.cancel(); peerLease = nil
-        peerRetryAfter = .now.advanced(by: .seconds(retry ? 15 : 0))
+        peerProbeTask?.cancel(); peerProbeTask = nil
+        if retry {
+            peerConsecutiveFailures = min(peerConsecutiveFailures + 1, 5)
+            let backoff = min(300, 15 * (1 << (peerConsecutiveFailures - 1)))
+            peerRetryAfter = .now.advanced(by: .seconds(backoff))
+        } else {
+            peerConsecutiveFailures = 0
+            peerRetryAfter = .now
+        }
         managementPeerStatus = retry ? "Using relay; retrying automatically" : "Not connected"
         if notify, let id, isConnected {
             Task { [weak self] in

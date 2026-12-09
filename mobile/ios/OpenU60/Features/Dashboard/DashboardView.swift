@@ -86,8 +86,9 @@ struct DashboardView: View {
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .refreshable { await viewModel.refresh() }
-            .onChange(of: client.connectionRoute) { _, route in
-                guard route == .local || route == .p2p || route == .relay else { return }
+            .onChange(of: client.connectionRoute) { previous, route in
+                guard previous != .connecting, previous != route,
+                      route == .local || route == .p2p || route == .relay else { return }
                 Task {
                     async let dashboard: Void = viewModel.refresh()
                     async let usb = usbViewModel.refresh()

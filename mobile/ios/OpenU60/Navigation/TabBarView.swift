@@ -13,6 +13,7 @@ struct TabBarView: View {
     @State private var selectedTab: Tab = Self.initialTab
     @State private var callPath: [CallDestination] = []
     @State private var messagePath: [String] = []
+    @State private var isAppeared = false
     @AppStorage(MissedCalls.seenKey) private var missedCallsSeenAt = 0.0
 
     private var dashboardVM: DashboardViewModel { model.device.dashboard }
@@ -72,8 +73,10 @@ struct TabBarView: View {
         .onChange(of: dashboardPollKey, initial: true) { _, key in
             if key.active {
                 dashboardVM.startPolling(interval: key.interval)
+                usbVM.startPolling()
             } else {
                 dashboardVM.stopPolling()
+                usbVM.stopPolling()
             }
         }
         .onChange(of: notifications.openRevision, initial: true) { _, revision in
@@ -84,19 +87,11 @@ struct TabBarView: View {
             callPath.removeAll()
             selectedTab = .calls
         }
-        .onChange(of: isForeground, initial: true) { _, foreground in
-            if foreground {
-                usbVM.startPolling()
-            } else {
-                usbVM.stopPolling()
-            }
-        }
         .onAppear {
-            // Reappearing with an unchanged poll key must resume loops stopped on disappear.
-            if dashboardPollKey.active { dashboardVM.startPolling(interval: pollInterval) }
-            if isForeground { usbVM.startPolling() }
+            isAppeared = true
         }
         .onDisappear {
+            isAppeared = false
             dashboardVM.stopPolling()
             usbVM.stopPolling()
         }
@@ -138,6 +133,6 @@ struct TabBarView: View {
     /// Restarting on any change of this key preserves the previous behaviour: the loop restarts
     /// when the configured interval changes and stops when the dashboard is not on screen.
     private var dashboardPollKey: DashboardPollKey {
-        DashboardPollKey(interval: pollInterval, active: isForeground && selectedTab == .dashboard)
+        DashboardPollKey(interval: pollInterval, active: isAppeared && isForeground && selectedTab == .dashboard)
     }
 }

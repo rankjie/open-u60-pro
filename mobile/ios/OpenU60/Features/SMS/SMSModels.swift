@@ -24,7 +24,66 @@ struct SMSMessage: Identifiable, Codable, Equatable, Sendable {
     let memStore: String
     var line: CellularLine? = nil
     var mms: MMSInfo? = nil
+    /// Precomputed once at creation/decode time so rendering never re-runs the verification-code parser.
+    let cachedVerificationCode: VerificationCode?
+    let cachedSenderBrand: String?
     var lineLabel: String { line?.label ?? "Line unknown" }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, number, content, date, tag, groupId, memStore, line, mms
+    }
+
+    init(
+        id: Int,
+        number: String,
+        content: String,
+        date: Date,
+        tag: SMSTag,
+        groupId: String,
+        memStore: String,
+        line: CellularLine? = nil,
+        mms: MMSInfo? = nil
+    ) {
+        self.id = id
+        self.number = number
+        self.content = content
+        self.date = date
+        self.tag = tag
+        self.groupId = groupId
+        self.memStore = memStore
+        self.line = line
+        self.mms = mms
+        self.cachedVerificationCode = tag.isIncoming ? SMSParser.verificationCode(in: content, sender: number) : nil
+        self.cachedSenderBrand = SMSParser.senderBrand(in: content)
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(
+            id: try c.decode(Int.self, forKey: .id),
+            number: try c.decode(String.self, forKey: .number),
+            content: try c.decode(String.self, forKey: .content),
+            date: try c.decode(Date.self, forKey: .date),
+            tag: try c.decode(SMSTag.self, forKey: .tag),
+            groupId: try c.decode(String.self, forKey: .groupId),
+            memStore: try c.decode(String.self, forKey: .memStore),
+            line: try c.decodeIfPresent(CellularLine.self, forKey: .line),
+            mms: try c.decodeIfPresent(MMSInfo.self, forKey: .mms)
+        )
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(number, forKey: .number)
+        try c.encode(content, forKey: .content)
+        try c.encode(date, forKey: .date)
+        try c.encode(tag, forKey: .tag)
+        try c.encode(groupId, forKey: .groupId)
+        try c.encode(memStore, forKey: .memStore)
+        try c.encodeIfPresent(line, forKey: .line)
+        try c.encodeIfPresent(mms, forKey: .mms)
+    }
 }
 
 // MARK: - MMS
@@ -85,6 +144,11 @@ struct SMSCapacity: Codable, Equatable, Sendable {
     let unreadCount: Int
 
     static let empty = SMSCapacity(nvTotal: 0, nvUsed: 0, simTotal: 0, simUsed: 0, unreadCount: 0)
+
+    /// True when the router's NV SMS store is full and rejecting incoming SMS.
+    var isNVFull: Bool { nvTotal > 0 && nvUsed >= nvTotal }
+    /// True when NV SMS storage is at or above 90% capacity.
+    var isNVNearlyFull: Bool { nvTotal > 0 && nvUsed * 10 >= nvTotal * 9 }
 }
 
 // MARK: - Parser
@@ -311,13 +375,27 @@ enum SMSParser {
     }
 
     /// Parse capacity response.
+    /// U60 Pro firmware often reports `sms_nvused_total: 0` even when `sms_nv_rev_total`
+    /// is at capacity (e.g. 100/100); fall back to summing inbox + sent + draft counts.
     static func parseCapacity(_ data: [String: Any]) -> SMSCapacity {
-        SMSCapacity(
-            nvTotal: data["sms_nv_total"] as? Int ?? 0,
-            nvUsed: data["sms_nvused_total"] as? Int ?? 0,
-            simTotal: data["sms_sim_total"] as? Int ?? 0,
-            simUsed: data["sms_simused_total"] as? Int ?? 0,
-            unreadCount: data["sms_dev_unread_num"] as? Int ?? 0
+        let nvTotal = data["sms_nv_total"] as? Int ?? 0
+        let nvUsedReported = data["sms_nvused_total"] as? Int ?? 0
+        let nvUsedSum = (data["sms_nv_rev_total"] as? Int ?? 0)
+            + (data["sms_nv_send_total"] as? Int ?? 0)
+            + (data["sms_nv_draftbox_total"] as? Int ?? 0)
+        let simTotal = data["sms_sim_total"] as? Int ?? 0
+        let simUsedReported = data["sms_simused_total"] as? Int ?? 0
+        let simUsedSum = (data["sms_sim_rev_total"] as? Int ?? 0)
+            + (data["sms_sim_send_total"] as? Int ?? 0)
+            + (data["sms_sim_draftbox_total"] as? Int ?? 0)
+        let unread = (data["sms_dev_unread_num"] as? Int ?? 0)
+            + (data["sms_sim_unread_num"] as? Int ?? 0)
+        return SMSCapacity(
+            nvTotal: nvTotal,
+            nvUsed: max(nvUsedReported, nvUsedSum),
+            simTotal: simTotal,
+            simUsed: max(simUsedReported, simUsedSum),
+            unreadCount: unread
         )
     }
 }
@@ -337,6 +415,10 @@ extension SMSParser {
 
     private static let codeKeywords = ["验证码", "校验码", "动态码", "动态密码", "确认码", "验证代码", "安全码", "短信码",
                                        "verification code", "verification", "passcode", "security code", "code", "otp"]
+    private static let codeKeywordPatterns: [(chars: [Character], specific: Bool)] = codeKeywords.map {
+        (Array($0), $0 != "code")
+    }
+    private static let alphanumericFillers: Set<String> = [" ", ":", "：", "为", "是", "is"]
     /// Text right before a number that makes it part of an account, card or phone reference.
     private static let referencePrefixes = ["尾号", "末四位", "末4位", "后四位", "后4位", "账号", "卡号", "手机号",
                                             "致电", "拨打", "电话", "号码", "热线", "客服",
@@ -362,14 +444,15 @@ extension SMSParser {
         let lower = Array(text.lowercased())
         guard characters.count == lower.count else { return nil }
         var keywords: [(range: Range<Int>, specific: Bool)] = []
-        for keyword in codeKeywords {
-            let pattern = Array(keyword)
+        for entry in codeKeywordPatterns {
+            let pattern = entry.chars
             guard pattern.count <= lower.count else { continue }
-            for start in 0...(lower.count - pattern.count) where Array(lower[start..<start + pattern.count]) == pattern {
+            for start in 0...(lower.count - pattern.count)
+                where lower[start..<start + pattern.count].elementsEqual(pattern) {
                 let range = start..<start + pattern.count
                 // "code" inside "security code" or "verification code" is the same keyword.
                 if !keywords.contains(where: { $0.range.overlaps(range) }) {
-                    keywords.append((range, keyword != "code"))
+                    keywords.append((range, entry.specific))
                 }
             }
         }
@@ -437,7 +520,7 @@ extension SMSParser {
                                          isDigit: (Int) -> Bool, isLetter: (Int) -> Bool) -> String? {
         for keyword in keywords {
             var start = keyword.upperBound
-            let fillers: Set<String> = [" ", ":", "：", "为", "是", "is"]
+            let fillers = alphanumericFillers
             var skipped = 0
             while start < characters.count, skipped < 6 {
                 if start + 1 < characters.count, fillers.contains(String(characters[start...start + 1]).lowercased()) {
@@ -497,10 +580,11 @@ extension SMSParser {
 }
 
 extension SMSMessage {
-    /// The code an incoming message carries.
-    var verificationCode: VerificationCode? {
-        tag.isIncoming ? SMSParser.verificationCode(in: content, sender: number) : nil
-    }
+    /// The precomputed code an incoming message carries.
+    var verificationCode: VerificationCode? { cachedVerificationCode }
+
+    /// The precomputed service brand signature, e.g. "京东" or "Alipay".
+    var senderBrand: String? { cachedSenderBrand }
 
     /// When the code stops being offered: its stated lifetime, otherwise a day after arrival.
     func codeExpiry(_ code: VerificationCode) -> Date {

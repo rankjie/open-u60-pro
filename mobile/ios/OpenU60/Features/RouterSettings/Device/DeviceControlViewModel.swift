@@ -27,37 +27,57 @@ final class DeviceControlViewModel {
     }
 
     func refresh() async {
-        do {
-            let resp = try await client.getJSON("/api/device/charge-control")
+        async let chargeRes: Result<[String: Any], Error> = {
+            do { return .success(try await client.getJSON("/api/device/charge-control")) }
+            catch { return .failure(error) }
+        }()
+        async let psRes: Result<[String: Any], Error> = {
+            do { return .success(try await client.postJSON("/api/device/power-save", body: ["deviceInfoList": ["power_saver_mode"]])) }
+            catch { return .failure(error) }
+        }()
+        async let fbRes: Result<[String: Any], Error> = {
+            do { return .success(try await client.getJSON("/api/device/fast-boot")) }
+            catch { return .failure(error) }
+        }()
+        async let asRes: Result<[String: Any], Error> = {
+            do { return .success(try await client.getJSON("/api/device/auto-sleep")) }
+            catch { return .failure(error) }
+        }()
+
+        let (charge, ps, fb, autoSleep) = await (chargeRes, psRes, fbRes, asRes)
+        guard !Task.isCancelled else { return }
+
+        switch charge {
+        case .success(let resp):
             let data = resp["data"] as? [String: Any] ?? resp
-            if let enabled = data["charge_limit_enabled"] as? Bool {
+            if let enabled = data["charge_limit_enabled"] as? Bool, enabled != chargeLimitEnabled {
                 chargeLimitEnabled = enabled
             }
-            if let limit = data["charge_limit"] as? Int {
+            if let limit = data["charge_limit"] as? Int, limit != chargeLimit {
                 chargeLimit = limit
             }
-            if let hyst = data["hysteresis"] as? Int {
+            if let hyst = data["hysteresis"] as? Int, hyst != hysteresis {
                 hysteresis = hyst
             }
             chargeControlLoaded = true
-        } catch {
+        case .failure:
             showMessage("Failed to load charge control status", isError: true)
         }
 
-        do {
-            let psData = try await client.postJSON("/api/device/power-save", body: ["deviceInfoList": ["power_saver_mode"]])
+        switch ps {
+        case .success(let psData):
             let psMode = psData["power_saver_mode"] as? String ?? ""
             if !psMode.isEmpty {
                 let newPowerSave = (psMode == "1")
                 if newPowerSave != powerSaveEnabled { powerSaveEnabled = newPowerSave }
             }
             powerSaveLoaded = true
-        } catch {
+        case .failure:
             showMessage("Failed to load power-save settings", isError: true)
         }
 
-        do {
-            let fbData = try await client.getJSON("/api/device/fast-boot")
+        switch fb {
+        case .success(let fbData):
             let data = fbData["data"] as? [String: Any] ?? fbData
             let fbMode = data["fast_boot"] as? String ?? ""
             if !fbMode.isEmpty {
@@ -65,21 +85,21 @@ final class DeviceControlViewModel {
                 if newFastBoot != fastBootEnabled { fastBootEnabled = newFastBoot }
             }
             fastBootLoaded = true
-        } catch {
+        case .failure:
             showMessage("Failed to load fast boot settings", isError: true)
         }
 
-        do {
-            let asData = try await client.getJSON("/api/device/auto-sleep")
+        switch autoSleep {
+        case .success(let asData):
             let data = asData["data"] as? [String: Any] ?? asData
-            if let enabled = data["enabled"] as? Bool {
+            if let enabled = data["enabled"] as? Bool, enabled != autoSleepEnabled {
                 autoSleepEnabled = enabled
             }
-            if let timeout = data["timeout"] as? String, !timeout.isEmpty {
+            if let timeout = data["timeout"] as? String, !timeout.isEmpty, timeout != autoSleepTimeout {
                 autoSleepTimeout = timeout
             }
             autoSleepLoaded = true
-        } catch {
+        case .failure:
             showMessage("Failed to load auto-sleep settings", isError: true)
         }
     }

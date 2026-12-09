@@ -35,7 +35,7 @@ struct SavedCallingCredentials: Codable {
     ]
     private(set) var profiles: [CallingServerProfile]
     private(set) var selectedServer: URL
-    private var selectedIndex: Int { profiles.firstIndex { $0.address == selectedServer }! }
+    private var selectedIndex: Int { profiles.firstIndex { $0.address == selectedServer } ?? 0 }
     var active: CallingCredentials? {
         get { profiles[selectedIndex].active }
         set { profiles[selectedIndex].active = newValue }
@@ -202,14 +202,14 @@ enum CallingCredentialStore {
     }
 }
 
-@MainActor
-final class CallingHTTPClient {
+final class CallingHTTPClient: Sendable {
     private let session: URLSession
     init() {
         let config = URLSessionConfiguration.ephemeral
         config.timeoutIntervalForRequest = 10
         config.timeoutIntervalForResource = 15
         config.urlCache = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
         session = URLSession(configuration: config)
     }
     func request(_ path: String, server: URL, token: String? = nil, method: String = "GET",
@@ -221,13 +221,9 @@ final class CallingHTTPClient {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
-        let (bytes, response) = try await session.bytes(for: request)
-        var data = Data()
-        for try await byte in bytes {
-            guard data.count < 65536 else { throw CallingError.invalidResponse }
-            data.append(byte)
-        }
-        guard let response = response as? HTTPURLResponse,
+        let (data, response) = try await session.data(for: request)
+        guard data.count <= 65536,
+              let response = response as? HTTPURLResponse,
               let value = try JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw CallingError.invalidResponse }
         guard (200..<300).contains(response.statusCode) else {
             let code = value["error"] as? String
