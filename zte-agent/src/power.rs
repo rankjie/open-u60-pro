@@ -135,7 +135,7 @@ impl Recovery {
             let mut cycle = RecoveryCycle::default();
             let mut error = None;
             loop {
-                let event = match events.recv_timeout(Duration::from_millis(250)) {
+                let event = match events.recv_timeout(Duration::from_secs(1)) {
                     Ok(event) => Some(event),
                     Err(mpsc::RecvTimeoutError::Timeout) => None,
                     Err(mpsc::RecvTimeoutError::Disconnected) => {

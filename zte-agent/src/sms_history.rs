@@ -1,5 +1,6 @@
 //! SIM/number attribution kept separately from the firmware's SMS database.
-use crate::{handlers::AppState, remote_calling::storage::{private_read, private_write}, cellular_line::CellularLine};
+use crate::{handlers::AppState, remote_calling::storage::{private_read_limit, private_write_limit}, cellular_line::CellularLine};
+const MAX_HISTORY_BYTES: usize = 4 * 1048576;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -58,7 +59,8 @@ impl SMSHistory {
     pub fn new() -> Self { Self::at(Path::new("/data/openu60-sms/lines.json")) }
     fn at(file: &Path) -> Self {
         let journal = match std::fs::symlink_metadata(file) {
-            Ok(_) => private_read(file).and_then(|data| serde_json::from_slice(&data).map_err(|_| "invalid_sms_line_history".into())),
+            Ok(_) => private_read_limit(file, MAX_HISTORY_BYTES)
+                .and_then(|data| serde_json::from_slice(&data).map_err(|_| "invalid_sms_line_history".into())),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Journal::default()),
             Err(_) => Err("sms_line_history_read".into()),
         };
@@ -66,8 +68,8 @@ impl SMSHistory {
     }
     fn save(&self, next: Journal, state: &mut State) -> Result<(), String> {
         let data = serde_json::to_vec(&next).map_err(|_| "sms_line_history_encode")?;
-        if data.len() > 4 * 1048576 { return Err("sms_line_history_full".into()); }
-        private_write(&self.file, &data)?;
+        if data.len() > MAX_HISTORY_BYTES { return Err("sms_line_history_full".into()); }
+        private_write_limit(&self.file, &data, MAX_HISTORY_BYTES)?;
         state.journal = Ok(next);
         Ok(())
     }
@@ -148,6 +150,35 @@ impl SMSHistory {
     }
     pub fn synchronize(&self, app: &AppState) -> Result<(), String> {
         self.sync_locked(app, &mut self.state.lock().unwrap()).map(|_| ())
+    }
+    pub fn line_for_row(
+        &self,
+        id: u64,
+        metadata_hex: &str,
+        number: &str,
+        raw_content: &str,
+        tag: &str,
+    ) -> Option<CellularLine> {
+        let category = match tag {
+            "0" | "1" => "incoming",
+            "2" | "3" => "outgoing",
+            "4" => "draft",
+            _ => return None,
+        };
+        let body_hash = payload(number, raw_content);
+        let key = format!(
+            "{:x}",
+            Sha256::digest(format!("{id}\t{metadata_hex}\t{body_hash}\t{category}").as_bytes())
+        );
+        let state = self.state.lock().unwrap();
+        state
+            .journal
+            .as_ref()
+            .ok()?
+            .entries
+            .get(&key)
+            .cloned()
+            .flatten()
     }
     pub fn sim_transition(&self) {
         self.state.lock().unwrap().seeded = false;

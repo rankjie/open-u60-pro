@@ -5,27 +5,65 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::{Mutex, OnceLock};
 use tokio::net::UnixDatagram;
 
 const HELPER: &str = "/usr/bin/zte_route_hal_voice_test";
 const SHIM: &str = "/data/openu60-calling/libopenu60-audio.so";
 const HELPER_SHA: &str = "14f02d6d8af581cf08102be83ecd08f332d529a5a4a38efc455e832fcd672f11";
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HelperStat {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+}
+
+fn helper_sha_cache() -> &'static Mutex<Option<(HelperStat, bool)>> {
+    static CACHE: OnceLock<Mutex<Option<(HelperStat, bool)>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(None))
+}
+
 pub fn available() -> Result<(), &'static str> {
+    let mut helper_stat = None;
     for path in [HELPER, SHIM] {
         let meta = std::fs::symlink_metadata(path).map_err(|_| "audio_adapter_not_installed")?;
         if !meta.is_file() || meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o022 != 0 {
             return Err("audio_adapter_permissions");
         }
+        if path == HELPER {
+            helper_stat = Some(HelperStat {
+                dev: meta.dev(),
+                ino: meta.ino(),
+                len: meta.len(),
+                mtime: meta.mtime(),
+                mtime_nsec: meta.mtime_nsec(),
+            });
+        }
     }
-    let mut input = std::fs::File::open(HELPER).map_err(|_| "audio_helper_unavailable")?;
-    let mut bytes = Vec::new();
-    input
-        .by_ref()
-        .take(1024 * 1024)
-        .read_to_end(&mut bytes)
-        .map_err(|_| "audio_helper_read")?;
-    if format!("{:x}", Sha256::digest(bytes)) != HELPER_SHA {
+    let stat = helper_stat.ok_or("audio_helper_unavailable")?;
+    let valid_sha = {
+        let guard = helper_sha_cache().lock().unwrap_or_else(|p| p.into_inner());
+        guard.and_then(|(cached, ok)| (cached == stat).then_some(ok))
+    };
+    let valid_sha = match valid_sha {
+        Some(ok) => ok,
+        None => {
+            let mut input = std::fs::File::open(HELPER).map_err(|_| "audio_helper_unavailable")?;
+            let mut bytes = Vec::new();
+            input
+                .by_ref()
+                .take(1024 * 1024)
+                .read_to_end(&mut bytes)
+                .map_err(|_| "audio_helper_read")?;
+            let ok = format!("{:x}", Sha256::digest(bytes)) == HELPER_SHA;
+            *helper_sha_cache().lock().unwrap_or_else(|p| p.into_inner()) = Some((stat, ok));
+            ok
+        }
+    };
+    if !valid_sha {
         return Err("unsupported_audio_helper");
     }
     if !Path::new("/tmp/mbb_agm_server_ready").exists() {
@@ -67,14 +105,21 @@ impl AudioBridge {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
+        #[cfg(target_os = "linux")]
+        let parent = std::process::id();
         unsafe {
             command.pre_exec(move || {
                 if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
                 #[cfg(target_os = "linux")]
-                if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM) < 0 {
-                    return Err(std::io::Error::last_os_error());
+                {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong) < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() as u32 != parent {
+                        libc::_exit(1);
+                    }
                 }
                 Ok(())
             });

@@ -34,6 +34,9 @@ impl DnsCache {
 
     /// Insert a response into the cache. The response is stored with transaction ID zeroed.
     pub fn insert(&mut self, qname: String, qtype: u16, response: &[u8], ttl: u32) {
+        if self.max_entries == 0 {
+            return;
+        }
         if self.entries.len() >= self.max_entries {
             self.prune();
         }
@@ -77,6 +80,25 @@ impl DnsCache {
                 expires,
             },
         );
+    }
+
+    /// Update max_entries and evict excess entries if the limit shrank.
+    pub fn set_max_entries(&mut self, max_entries: usize) {
+        self.max_entries = max_entries;
+        self.prune();
+        while self.entries.len() > self.max_entries {
+            let oldest_key = self
+                .entries
+                .iter()
+                .min_by_key(|(_, v)| v.expires)
+                .map(|(k, _)| k.clone());
+            match oldest_key {
+                Some(key) => {
+                    self.entries.remove(&key);
+                }
+                None => break,
+            }
+        }
     }
 
     /// Remove all expired entries.

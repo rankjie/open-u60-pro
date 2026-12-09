@@ -24,13 +24,14 @@ const GSM7_TABLE: &[&str] = &[
 ];
 
 fn hex_to_bytes(hex: &str) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(hex.len() / 2);
-    let mut i = 0;
-    while i + 1 < hex.len() {
-        if let Ok(b) = u8::from_str_radix(&hex[i..i + 2], 16) {
-            bytes.push(b);
+    let raw = hex.as_bytes();
+    let mut bytes = Vec::with_capacity(raw.len() / 2);
+    for pair in raw.chunks_exact(2) {
+        if let Ok(s) = std::str::from_utf8(pair) {
+            if let Ok(b) = u8::from_str_radix(s, 16) {
+                bytes.push(b);
+            }
         }
-        i += 2;
     }
     bytes
 }
@@ -70,14 +71,14 @@ fn decode_ucs2(hex_str: &str) -> String {
         return String::new();
     }
     let mut out = String::new();
-    let mut i = 0;
-    while i + 3 < hex_str.len() {
-        if let Ok(cp) = u32::from_str_radix(&hex_str[i..i + 4], 16) {
-            if let Some(ch) = char::from_u32(cp) {
-                out.push(ch);
+    for quad in hex_str.as_bytes().chunks_exact(4) {
+        if let Ok(s) = std::str::from_utf8(quad) {
+            if let Ok(cp) = u32::from_str_radix(s, 16) {
+                if let Some(ch) = char::from_u32(cp) {
+                    out.push(ch);
+                }
             }
         }
-        i += 4;
     }
     out
 }

@@ -671,7 +671,7 @@ fn is_post_wifi_cmdline(cmdline: &[u8]) -> bool {
 
 /// Age of a process from its `/proc/<pid>/stat` line (field 22, start time in clock ticks).
 fn process_age_secs(stat: &str, uptime_secs: f64, hz: f64) -> Option<f64> {
-    let rest = &stat[stat.rfind(')')? + 2..];
+    let rest = stat.get(stat.rfind(')')? + 2..)?;
     let starttime: f64 = rest.split_whitespace().nth(19)?.parse().ok()?;
     Some(uptime_secs - starttime / hz)
 }
@@ -734,6 +734,22 @@ pub fn arm_post_wifi_watchdog(delay: Duration) {
 /// covers the boot-time invocation.
 const POST_WIFI_SWEEP: Duration = Duration::from_secs(300);
 
+const AGENT_LOG_PATH: &str = "/tmp/zte-agent.log";
+const AGENT_LOG_PREV_PATH: &str = "/tmp/zte-agent.log.prev";
+const AGENT_LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
+
+/// Keep the tmpfs log bounded: copy to `.prev` and truncate the open O_APPEND
+/// inode in place so stdout/stderr keep writing to the same file without leaking RAM.
+fn rotate_agent_log_if_needed() {
+    if fs::metadata(AGENT_LOG_PATH).is_ok_and(|m| m.len() > AGENT_LOG_MAX_BYTES) {
+        let _ = fs::copy(AGENT_LOG_PATH, AGENT_LOG_PREV_PATH);
+        let _ = fs::OpenOptions::new()
+            .write(true)
+            .truncate(true)
+            .open(AGENT_LOG_PATH);
+    }
+}
+
 pub fn start_post_wifi_watchdog() {
     let spawned = try_spawn_named("wifi-sweep", move || {
         std::thread::sleep(Duration::from_secs(150));
@@ -742,6 +758,7 @@ pub fn start_post_wifi_watchdog() {
             if n > 0 {
                 eprintln!("[wifi] sweep killed {n} stuck zte_post_wifi.sh process(es)");
             }
+            rotate_agent_log_if_needed();
             std::thread::sleep(POST_WIFI_SWEEP);
         }
     });
@@ -848,7 +865,7 @@ impl ProcessTracker {
 
     pub fn sample(&self) -> ProcessListResult {
         let total_ticks = read_total_cpu_ticks();
-        let mut prev = self.prev.lock().unwrap();
+        let mut prev = self.prev.lock().unwrap_or_else(|p| p.into_inner());
         let (prev_per_pid, prev_total) = &*prev;
         let dt = total_ticks.saturating_sub(*prev_total);
 
@@ -891,8 +908,14 @@ impl ProcessTracker {
                 Some(i) => i,
                 None => continue,
             };
-            let comm = stat_str[comm_start..comm_end].to_string();
-            let after_comm = &stat_str[comm_end + 2..]; // skip ") "
+            let comm = match stat_str.get(comm_start..comm_end) {
+                Some(c) => c.to_string(),
+                None => continue,
+            };
+            let after_comm = match stat_str.get(comm_end + 2..) {
+                Some(rest) => rest,
+                None => continue,
+            }; // skip ") "
             let fields: Vec<&str> = after_comm.split_whitespace().collect();
             // fields[0]=state, fields[11]=utime, fields[12]=stime, fields[21]=rss(pages)
             if fields.len() < 22 {

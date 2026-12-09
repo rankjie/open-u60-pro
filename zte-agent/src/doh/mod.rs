@@ -6,12 +6,18 @@ mod upstream;
 pub use config::DohConfig;
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::Duration;
 
 use serde_json::{json, Value};
+
+/// Concurrent upstream DoH workers so a slow/timed-out query cannot stall
+/// cached lookups or other domains.
+const DOH_WORKERS: usize = 6;
+const DOH_QUEUE_CAPACITY: usize = 64;
+const UDP_RECV_BUF: usize = 4096;
 
 /// How many times `stop()` nudges a listener blocked in `recv_from` before it
 /// gives up nudging and simply joins (the thread may be inside an upstream query).
@@ -30,9 +36,9 @@ pub struct DohProxy {
     bound_addr: Mutex<Option<SocketAddr>>,
     /// Upstream HTTP agent shared across queries; see `upstream::SharedAgent`.
     agent: Mutex<upstream::SharedAgent>,
-    queries_total: Mutex<u64>,
-    cache_hits: Mutex<u64>,
-    cache_misses: Mutex<u64>,
+    queries_total: AtomicU64,
+    cache_hits: AtomicU64,
+    cache_misses: AtomicU64,
 }
 
 impl DohProxy {
@@ -50,9 +56,9 @@ impl DohProxy {
             handle: Mutex::new(None),
             bound_addr: Mutex::new(None),
             agent: Mutex::new(upstream::SharedAgent::new(timeout_ms)),
-            queries_total: Mutex::new(0),
-            cache_hits: Mutex::new(0),
-            cache_misses: Mutex::new(0),
+            queries_total: AtomicU64::new(0),
+            cache_hits: AtomicU64::new(0),
+            cache_misses: AtomicU64::new(0),
         }
     }
 
@@ -117,9 +123,9 @@ impl DohProxy {
         let cfg = self.config.lock().unwrap().clone();
         let running = self.running.load(Ordering::Relaxed);
         let cache_len = self.cache.lock().unwrap().len();
-        let total = *self.queries_total.lock().unwrap();
-        let hits = *self.cache_hits.lock().unwrap();
-        let misses = *self.cache_misses.lock().unwrap();
+        let total = self.queries_total.load(Ordering::Relaxed);
+        let hits = self.cache_hits.load(Ordering::Relaxed);
+        let misses = self.cache_misses.load(Ordering::Relaxed);
         json!({
             "running": running,
             "config": cfg,
@@ -137,7 +143,7 @@ impl DohProxy {
             serde_json::from_slice(body).map_err(|e| format!("invalid config JSON: {e}"))?;
         let mut cfg = self.config.lock().unwrap();
         cfg.apply_patch(patch);
-        self.cache.lock().unwrap().prune();
+        self.cache.lock().unwrap().set_max_entries(cfg.cache_max_entries);
         self.agent.lock().unwrap().set_timeout(cfg.timeout_ms);
         config::save(&cfg)?;
         Ok(())
@@ -240,15 +246,74 @@ fn qtype_name(qtype: u16) -> &'static str {
     }
 }
 
+struct UpstreamJob {
+    query: Vec<u8>,
+    src: SocketAddr,
+    qname: String,
+    qtype: u16,
+}
+
+fn send_servfail(socket: &UdpSocket, query: &[u8], src: SocketAddr) {
+    let mut fail = query.to_vec();
+    if fail.len() >= 4 {
+        fail[2] = 0x81; // QR=1, RD=1
+        fail[3] = 0x82; // RA=1, RCODE=2 (SERVFAIL)
+    }
+    let _ = socket.send_to(&fail, src);
+}
+
 fn listener_loop(socket: UdpSocket, proxy: Arc<DohProxy>) {
-    let mut buf = [0u8; 512];
+    let socket = Arc::new(socket);
+    let (tx, rx) = mpsc::sync_channel::<UpstreamJob>(DOH_QUEUE_CAPACITY);
+    let rx = Arc::new(Mutex::new(rx));
+    let mut workers = Vec::with_capacity(DOH_WORKERS);
+    for i in 0..DOH_WORKERS {
+        let rx = Arc::clone(&rx);
+        let socket = Arc::clone(&socket);
+        let proxy = Arc::clone(&proxy);
+        if let Ok(handle) = thread::Builder::new()
+            .name(format!("doh-worker-{i}"))
+            .spawn(move || loop {
+                let job = {
+                    let guard = rx.lock().unwrap_or_else(|p| p.into_inner());
+                    match guard.recv() {
+                        Ok(job) => job,
+                        Err(_) => break,
+                    }
+                };
+                if !proxy.running.load(Ordering::Relaxed) {
+                    break;
+                }
+                let config = proxy.config.lock().unwrap().clone();
+                let agent = proxy.agent.lock().unwrap().checkout();
+                match upstream::query_doh(&agent, &job.query, &config.upstream_url) {
+                    Ok(response) => {
+                        if config.cache_enabled {
+                            let ttl = dns_packet::extract_min_ttl(&response);
+                            let mut cache = proxy.cache.lock().unwrap();
+                            cache.insert(job.qname, job.qtype, &response, ttl);
+                        }
+                        let _ = socket.send_to(&response, job.src);
+                    }
+                    Err(_) => send_servfail(&socket, &job.query, job.src),
+                }
+            })
+        {
+            workers.push(handle);
+        }
+    }
+
+    let mut buf = [0u8; UDP_RECV_BUF];
     loop {
         if !proxy.running.load(Ordering::Relaxed) {
             break;
         }
         let (len, src) = match socket.recv_from(&mut buf) {
             Ok(r) => r,
-            Err(_) => continue,
+            Err(_) => {
+                thread::sleep(Duration::from_millis(10));
+                continue;
+            }
         };
         let query = &buf[..len];
         if !dns_packet::is_valid_query(query) {
@@ -261,42 +326,35 @@ fn listener_loop(socket: UdpSocket, proxy: Arc<DohProxy>) {
         };
         let client_id = u16::from_be_bytes([query[0], query[1]]);
 
-        // Check cache
+        // Check cache immediately on the listener thread so cache hits stay sub-millisecond.
         {
             let cache = proxy.cache.lock().unwrap();
             if let Some(cached) = cache.get(&qname, qtype, client_id) {
-                *proxy.cache_hits.lock().unwrap() += 1;
-                *proxy.queries_total.lock().unwrap() += 1;
+                proxy.cache_hits.fetch_add(1, Ordering::Relaxed);
+                proxy.queries_total.fetch_add(1, Ordering::Relaxed);
                 let _ = socket.send_to(&cached, src);
                 continue;
             }
         }
-        *proxy.cache_misses.lock().unwrap() += 1;
-        *proxy.queries_total.lock().unwrap() += 1;
+        proxy.cache_misses.fetch_add(1, Ordering::Relaxed);
+        proxy.queries_total.fetch_add(1, Ordering::Relaxed);
 
-        // Query upstream (agent cloned out of the lock so the lock is not held
-        // for the duration of the request)
-        let config = proxy.config.lock().unwrap().clone();
-        let agent = proxy.agent.lock().unwrap().checkout();
-        match upstream::query_doh(&agent, query, &config.upstream_url) {
-            Ok(response) => {
-                if config.cache_enabled {
-                    let ttl = dns_packet::extract_min_ttl(&response);
-                    let mut cache = proxy.cache.lock().unwrap();
-                    cache.insert(qname, qtype, &response, ttl);
-                }
-                let _ = socket.send_to(&response, src);
-            }
-            Err(_) => {
-                // Return SERVFAIL
-                let mut fail = query.to_vec();
-                if fail.len() >= 4 {
-                    fail[2] = 0x81; // QR=1, RD=1
-                    fail[3] = 0x82; // RA=1, RCODE=2 (SERVFAIL)
-                }
-                let _ = socket.send_to(&fail, src);
-            }
+        let job = UpstreamJob {
+            query: query.to_vec(),
+            src,
+            qname,
+            qtype,
+        };
+        if let Err(err) = tx.try_send(job) {
+            let job = match err {
+                mpsc::TrySendError::Full(j) | mpsc::TrySendError::Disconnected(j) => j,
+            };
+            send_servfail(&socket, &job.query, src);
         }
+    }
+    drop(tx);
+    for w in workers {
+        let _ = w.join();
     }
 }
 

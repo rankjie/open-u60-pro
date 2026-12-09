@@ -3,7 +3,10 @@ use super::{
     codec,
 };
 use serde_json::{json, Value};
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
@@ -46,6 +49,7 @@ pub struct Media {
     failure: mpsc::Sender<Failure>,
     candidates: Vec<RTCIceCandidateInit>,
     wake: Arc<tokio::sync::Notify>,
+    closed: AtomicBool,
 }
 
 /// One 20 ms PCMU frame of the CEPT ringback tone: 425 Hz, 1 s on, 4 s off.
@@ -246,6 +250,7 @@ impl Media {
             failure,
             candidates: Vec::new(),
             wake,
+            closed: AtomicBool::new(false),
         })
     }
     pub async fn offer(&self, signals: &mpsc::Sender<Value>) -> Result<(), &'static str> {
@@ -462,6 +467,7 @@ impl Media {
         Ok(())
     }
     pub async fn close(mut self) {
+        self.closed.store(true, Ordering::Release);
         self.stop_ringback();
         self.stop_early().await;
         if let Some(task) = self.audio.take() {
@@ -561,10 +567,14 @@ impl Drop for Media {
         for task in self.tasks.drain(..) {
             task.abort();
         }
-        let peer = self.peer.clone();
-        tokio::spawn(async move {
-            let _ = peer.close().await;
-        });
+        if !self.closed.swap(true, Ordering::AcqRel) {
+            let peer = self.peer.clone();
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    let _ = peer.close().await;
+                });
+            }
+        }
     }
 }
 

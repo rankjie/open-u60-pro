@@ -2,10 +2,9 @@
 
 use reqwest::blocking::Client;
 use serde_json::{json, Value};
-use std::sync::Mutex;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
-    Arc,
+    Arc, Mutex, OnceLock,
 };
 use std::time::Duration;
 
@@ -17,6 +16,14 @@ pub struct PandaRouter {
     session: Mutex<Option<String>>,
     native_busy: AtomicBool,
     native_error: Mutex<Option<&'static str>>,
+    http: OnceLock<Client>,
+}
+
+struct NativeBusyGuard(Arc<PandaRouter>);
+impl Drop for NativeBusyGuard {
+    fn drop(&mut self) {
+        self.0.native_busy.store(false, Ordering::Release);
+    }
 }
 
 fn fail(code: &str) -> (u16, Value) {
@@ -157,7 +164,16 @@ impl PandaRouter {
             session: Mutex::new(None),
             native_busy: AtomicBool::new(false),
             native_error: Mutex::new(None),
+            http: OnceLock::new(),
         }
+    }
+
+    fn http_client(&self) -> Result<&Client, &'static str> {
+        if let Some(c) = self.http.get() {
+            return Ok(c);
+        }
+        let built = client()?;
+        Ok(self.http.get_or_init(|| built))
     }
 
     fn session(&self, http: &Client) -> Result<String, &'static str> {
@@ -193,9 +209,9 @@ impl PandaRouter {
 
     fn send(&self, mut request: Value) -> Result<Value, &'static str> {
         validate_rpc(&request)?;
-        let http = client()?;
+        let http = self.http_client()?;
         for attempt in 0..2 {
-            request["params"][0] = json!(self.session(&http)?);
+            request["params"][0] = json!(self.session(http)?);
             let response = read_response(
                 http.post(format!("{BASE}/ubus"))
                     .json(&request)
@@ -270,10 +286,12 @@ impl PandaRouter {
         {
             return (409, json!({"ok":false,"error":"panda_busy"}));
         }
+        let guard = NativeBusyGuard(self.clone());
         let service = self.clone();
         let worker = std::thread::Builder::new()
             .name("panda-control".into())
             .spawn(move || {
+                let _guard = guard;
                 let result = service.call(method, args).and_then(|reply| {
                     if method == "ipc_invoke" {
                         let inner: Value = serde_json::from_str(
@@ -289,11 +307,9 @@ impl PandaRouter {
                 *service
                     .native_error
                     .lock()
-                    .expect("PandaFan error lock poisoned") = result.err();
-                service.native_busy.store(false, Ordering::Release);
+                    .unwrap_or_else(|p| p.into_inner()) = result.err();
             });
         if worker.is_err() {
-            self.native_busy.store(false, Ordering::Release);
             return fail("panda_worker_failed");
         }
         (202, json!({"ok":true,"data":{"accepted":true}}))

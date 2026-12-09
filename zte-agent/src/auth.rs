@@ -1,5 +1,5 @@
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -9,16 +9,17 @@ use sha2::{Digest, Sha256};
 pub struct AuthState {
     /// SHA256(password) uppercase hex — stored so we can verify login attempts.
     password_hash: Mutex<Option<String>>,
-    /// Active bearer tokens mapped to expiry timestamps.
+    /// Active bearer tokens mapped to monotonic expiry instants.
     tokens: Mutex<Vec<Token>>,
 }
 
 struct Token {
     value: String,
-    expires: u64,
+    expires: Instant,
 }
 
-const TOKEN_TTL_SECS: u64 = 3600; // 1 hour
+const TOKEN_TTL: Duration = Duration::from_secs(3600); // 1 hour
+const MAX_ACTIVE_TOKENS: usize = 64;
 
 impl AuthState {
     pub fn new() -> Self {
@@ -54,36 +55,25 @@ impl AuthState {
         }
         drop(stored);
 
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let token_bytes: [u8; 16] = {
-            // Simple token: SHA256(password_hash + timestamp)
-            let material = format!("{hash}{now}");
-            let digest = Sha256::digest(material.as_bytes());
-            let mut arr = [0u8; 16];
-            arr.copy_from_slice(&digest[..16]);
-            arr
-        };
-        let token = hex::encode(token_bytes);
+        let token = hex::encode(uuid::Uuid::new_v4().as_bytes());
+        let now = Instant::now();
 
         let mut tokens = self.tokens.lock().unwrap();
         // Prune expired
         tokens.retain(|t| t.expires > now);
+        while tokens.len() >= MAX_ACTIVE_TOKENS {
+            tokens.remove(0);
+        }
         tokens.push(Token {
             value: token.clone(),
-            expires: now + TOKEN_TTL_SECS,
+            expires: now + TOKEN_TTL,
         });
         Some(token)
     }
 
     /// Validate a bearer token.
     pub fn validate(&self, token: &str) -> bool {
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
+        let now = Instant::now();
         let tokens = self.tokens.lock().unwrap();
         tokens.iter().any(|t| t.value == token && t.expires > now)
     }
@@ -96,5 +86,26 @@ mod hex {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_issues_unique_bounded_tokens_and_validates() {
+        let auth = AuthState::new();
+        auth.set_password("secret");
+        let t1 = auth.login("secret").unwrap();
+        let t2 = auth.login("secret").unwrap();
+        assert_ne!(t1, t2);
+        assert!(auth.validate(&t1));
+        assert!(auth.validate(&t2));
+        for _ in 0..MAX_ACTIVE_TOKENS + 5 {
+            auth.login("secret").unwrap();
+        }
+        assert_eq!(auth.tokens.lock().unwrap().len(), MAX_ACTIVE_TOKENS);
+        assert!(!auth.validate(&t1));
     }
 }

@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -35,15 +36,36 @@ pub(crate) fn capture_line(state: &AppState) -> Result<CellularLine, String> {
     Ok(line)
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct SavedPhoneNumbers {
     numbers: BTreeMap<String, String>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+}
+
+impl FileStamp {
+    fn from_meta(meta: &std::fs::Metadata) -> Self {
+        Self {
+            dev: meta.dev(),
+            ino: meta.ino(),
+            len: meta.len(),
+            mtime: meta.mtime(),
+            mtime_nsec: meta.mtime_nsec(),
+        }
+    }
+}
+
 pub struct SimPhoneNumbers {
     file: PathBuf,
-    lock: Mutex<()>,
+    cache: Mutex<Option<(Option<FileStamp>, SavedPhoneNumbers)>>,
 }
 
 impl SimPhoneNumbers {
@@ -54,42 +76,56 @@ impl SimPhoneNumbers {
     fn at(file: &Path) -> Self {
         Self {
             file: file.into(),
-            lock: Mutex::new(()),
+            cache: Mutex::new(None),
         }
     }
 
-    fn load(&self) -> Result<SavedPhoneNumbers, String> {
-        match std::fs::symlink_metadata(&self.file) {
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(SavedPhoneNumbers::default())
-            }
+    fn load_locked(
+        &self,
+        cache: &mut Option<(Option<FileStamp>, SavedPhoneNumbers)>,
+    ) -> Result<SavedPhoneNumbers, String> {
+        let stamp = match std::fs::symlink_metadata(&self.file) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
             Err(_) => return Err("sim_phone_numbers_unavailable".into()),
-            Ok(_) => {}
+            Ok(meta) => Some(FileStamp::from_meta(&meta)),
+        };
+        if let Some((cached_stamp, saved)) = cache.as_ref() {
+            if *cached_stamp == stamp {
+                return Ok(saved.clone());
+            }
         }
-        let saved: SavedPhoneNumbers = serde_json::from_slice(&private_read(&self.file)?)
-            .map_err(|_| "invalid_saved_sim_phone_numbers")?;
-        if saved.numbers.iter().any(|(iccid, number)| {
-            !valid_iccid(iccid)
-                || number.is_empty()
-                || normalize_phone_number(number).as_deref() != Some(number.as_str())
-        }) {
-            return Err("invalid_saved_sim_phone_numbers".into());
-        }
+        let saved = match stamp {
+            None => SavedPhoneNumbers::default(),
+            Some(_) => {
+                let parsed: SavedPhoneNumbers =
+                    serde_json::from_slice(&private_read(&self.file)?)
+                        .map_err(|_| "invalid_saved_sim_phone_numbers")?;
+                if parsed.numbers.iter().any(|(iccid, number)| {
+                    !valid_iccid(iccid)
+                        || number.is_empty()
+                        || normalize_phone_number(number).as_deref() != Some(number.as_str())
+                }) {
+                    return Err("invalid_saved_sim_phone_numbers".into());
+                }
+                parsed
+            }
+        };
+        *cache = Some((stamp, saved.clone()));
         Ok(saved)
     }
 
     fn get(&self, iccid: &str) -> Result<Option<String>, String> {
-        let _guard = self.lock.lock().unwrap();
-        Ok(self.load()?.numbers.get(iccid).cloned())
+        let mut cache = self.cache.lock().unwrap();
+        Ok(self.load_locked(&mut cache)?.numbers.get(iccid).cloned())
     }
 
     fn set(&self, iccid: &str, number: &str) -> Result<(), String> {
-        let _guard = self.lock.lock().unwrap();
+        let mut cache = self.cache.lock().unwrap();
         if !valid_iccid(iccid) {
             return Err("invalid_sim_identity".into());
         }
         let number = normalize_phone_number(number).ok_or("invalid_sim_phone_number")?;
-        let mut saved = self.load()?;
+        let mut saved = self.load_locked(&mut cache)?;
         if number.is_empty() {
             saved.numbers.remove(iccid);
         } else {
@@ -99,18 +135,50 @@ impl SimPhoneNumbers {
         if bytes.len() > 262144 {
             return Err("sim_phone_numbers_full".into());
         }
-        private_write(&self.file, &bytes)
+        private_write(&self.file, &bytes)?;
+        let stamp = std::fs::symlink_metadata(&self.file)
+            .ok()
+            .map(|m| FileStamp::from_meta(&m));
+        *cache = Some((stamp, saved));
+        Ok(())
     }
 
     fn apply(&self, data: &mut Value) -> Result<(), String> {
+        self.apply_with(data, read_phone_number)
+    }
+
+    fn apply_with(
+        &self,
+        data: &mut Value,
+        read_number: impl FnOnce() -> Result<String, String>,
+    ) -> Result<(), String> {
         let Some(iccid) = active_iccid(data).map(str::to_owned) else {
             return set_number_fields(data, "", "unavailable");
         };
         if let Some(number) = self.get(&iccid)? {
             set_number_fields(data, &number, "manual")
         } else {
-            restore_phone_number(data, read_phone_number)?;
+            restore_phone_number(data, read_number)?;
             let source = if data["msisdn"].as_str() == Some("") {
+                "unavailable"
+            } else {
+                "sim"
+            };
+            data["msisdn_source"] = json!(source);
+            Ok(())
+        }
+    }
+
+    /// Apply manual override on top of a cached `get_sim_info` whose firmware `msisdn`
+    /// was already restored from UCI during cache fill.
+    fn apply_cached(&self, data: &mut Value) -> Result<(), String> {
+        let Some(iccid) = active_iccid(data).map(str::to_owned) else {
+            return set_number_fields(data, "", "unavailable");
+        };
+        if let Some(number) = self.get(&iccid)? {
+            set_number_fields(data, &number, "manual")
+        } else {
+            let source = if data["msisdn"].as_str().unwrap_or("").is_empty() {
                 "unavailable"
             } else {
                 "sim"
@@ -244,13 +312,35 @@ pub fn sim_info(state: &AppState) -> (u16, Value) {
 }
 
 /// `get_sim_info`, through the shared cache.
+/// Plain IMSI and firmware MSISDN are read via a single `uci show` during cache
+/// fill, so cache hits perform zero subprocess forks and zero disk reads.
 pub(crate) fn info(state: &AppState) -> Result<Value, String> {
-    let fetch = || ubus::call("zwrt_zte_mdm.api", "get_sim_info", Some("{}"));
+    let fetch = || -> Result<Value, String> {
+        let mut data = ubus::call("zwrt_zte_mdm.api", "get_sim_info", Some("{}"))?;
+        if active_iccid(&data).is_some() {
+            let show = ubus::uci_show("zwrt_zte_mdm.sim_info")
+                .map_err(|_| "sim_imsi_unavailable".to_string())?;
+            let map = ubus::uci_show_map(&show);
+            restore_imsi(&mut data, || {
+                map.get("zwrt_zte_mdm.sim_info.sim_imsi")
+                    .cloned()
+                    .ok_or_else(|| "sim_imsi_unavailable".to_string())
+            })?;
+            restore_phone_number(&mut data, || {
+                Ok(map
+                    .get("zwrt_zte_mdm.sim_info.msisdn")
+                    .cloned()
+                    .unwrap_or_default())
+            })?;
+        } else {
+            restore_imsi(&mut data, read_imsi)?;
+        }
+        Ok(data)
+    };
     let mut data = state
         .cache
         .get_or_fetch(cache::SIM_INFO, cache::SIM_INFO_TTL, fetch)?;
-    restore_imsi(&mut data, read_imsi)?;
-    state.sim_phone_numbers.apply(&mut data)?;
+    state.sim_phone_numbers.apply_cached(&mut data)?;
     Ok(data)
 }
 

@@ -16,8 +16,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 use tokio::sync::Notify;
 use uuid::Uuid;
 
@@ -110,6 +110,13 @@ impl RemoteCalling {
             doors: doors::Doors::default(),
         }
     }
+    /// Lightweight identity check for `/api/identity`: skips audio SHA-256 and door routing.
+    pub fn identity(&self) -> Result<(Option<Uuid>, u64), &'static str> {
+        let agent_time = self.unix_time()?;
+        let router_id = self.config.lock().unwrap().as_ref().and_then(|v| v.endpoint_id);
+        Ok((router_id, agent_time))
+    }
+
     pub fn status(&self) -> Value {
         let agent_time = match self.unix_time() { Ok(time) => time, Err(code) => return json!({"ok":false,"error":code}) };
         let config = self.config.lock().unwrap();
@@ -228,28 +235,82 @@ impl RemoteCalling {
                 }
             };
             runtime.block_on(async {
+                let mut retry_delay = 5u64;
                 loop {
-                    let config=manager.config.lock().unwrap().clone();
-                    let Some(mut config)=config.filter(|config|config.enabled) else {manager.changed.notified().await;continue;};
-                    if !state.auth.has_password() {manager.set_status(false,Some("agent_password_required"),None);manager.changed.notified().await;continue;}
+                    let config = manager.config.lock().unwrap().clone();
+                    let Some(mut config) = config.filter(|config| config.enabled) else {
+                        manager.doors.clear().await;
+                        retry_delay = 5;
+                        manager.changed.notified().await;
+                        continue;
+                    };
+                    if !state.auth.has_password() {
+                        manager.doors.clear().await;
+                        manager.set_status(false, Some("agent_password_required"), None);
+                        manager.changed.notified().await;
+                        continue;
+                    }
                     if config.endpoint_id.is_none() {
-                        let candidate=config.clone();
-                        let route=manager.doors.route(&candidate);
-                        let enrolled=tokio::task::spawn_blocking(move ||enroll(candidate,&route)).await;
+                        let candidate = config.clone();
+                        let route = manager.doors.route(&candidate);
+                        let enrolled = tokio::task::spawn_blocking(move || enroll(candidate, &route)).await;
                         match enrolled {
-                            Ok(Ok(next))=>{
-                                let current=manager.config.lock().unwrap().clone();
-                                if current.as_ref().is_none_or(|c|!c.enabled || c.request_id!=next.request_id) {continue;}
-                                if let Err(error)=manager.persist_enrollment(next.clone()) {manager.set_status(false,Some(&error),None);if error!="configuration_changed" {manager.changed.notified().await;}continue;}
-                                config=next;
-                            },
-                            _=>{manager.set_status(false,Some("enrollment_failed"),None);tokio::select!{_=tokio::time::sleep(Duration::from_secs(10))=>{},_=manager.changed.notified()=>{}};continue;}
+                            Ok(Ok(next)) => {
+                                let current = manager.config.lock().unwrap().clone();
+                                if current.as_ref().is_none_or(|c| !c.enabled || c.request_id != next.request_id) {
+                                    continue;
+                                }
+                                if let Err(error) = manager.persist_enrollment(next.clone()) {
+                                    manager.set_status(false, Some(&error), None);
+                                    if error != "configuration_changed" {
+                                        tokio::select! {
+                                            _ = tokio::time::sleep(Duration::from_secs(retry_delay)) => {},
+                                            _ = manager.changed.notified() => { retry_delay = 5; }
+                                        }
+                                        retry_delay = (retry_delay * 2).min(60);
+                                    }
+                                    continue;
+                                }
+                                config = next;
+                            }
+                            _ => {
+                                manager.set_status(false, Some("enrollment_failed"), None);
+                                tokio::select! {
+                                    _ = tokio::time::sleep(Duration::from_secs(10)) => {},
+                                    _ = manager.changed.notified() => {}
+                                }
+                                continue;
+                            }
                         }
                     }
-                    let mut worker=match worker::Worker::new(state.clone(),manager.clone(),config,recovery.clone()) {Ok(worker)=>worker,Err(error)=>{manager.set_status(false,Some(&error),None);manager.changed.notified().await;continue;}};
-                    let outcome=worker.run().await;
-                    let cleanup=worker.shutdown().await;
-                    if let Err(error)=cleanup.and(outcome) {manager.set_status(false,Some(&error),None);manager.changed.notified().await;}
+                    let started = Instant::now();
+                    let mut worker = match worker::Worker::new(state.clone(), manager.clone(), config, recovery.clone()) {
+                        Ok(worker) => worker,
+                        Err(error) => {
+                            manager.set_status(false, Some(&error), None);
+                            tokio::select! {
+                                _ = tokio::time::sleep(Duration::from_secs(retry_delay)) => {},
+                                _ = manager.changed.notified() => { retry_delay = 5; }
+                            }
+                            retry_delay = (retry_delay * 2).min(60);
+                            continue;
+                        }
+                    };
+                    let outcome = worker.run().await;
+                    let cleanup = worker.shutdown().await;
+                    if started.elapsed() >= Duration::from_secs(60) {
+                        retry_delay = 5;
+                    }
+                    if let Err(error) = cleanup.and(outcome) {
+                        manager.set_status(false, Some(&error), None);
+                        tokio::select! {
+                            _ = tokio::time::sleep(Duration::from_secs(retry_delay)) => {},
+                            _ = manager.changed.notified() => { retry_delay = 5; }
+                        }
+                        retry_delay = (retry_delay * 2).min(60);
+                    } else {
+                        retry_delay = 5;
+                    }
                 }
             });
         });
@@ -276,12 +337,22 @@ fn server_url(value: &str) -> Result<reqwest::Url, String> {
     }
     Ok(url)
 }
+fn shared_blocking_client() -> Result<&'static reqwest::blocking::Client, &'static str> {
+    static CLIENT: OnceLock<Option<reqwest::blocking::Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(15))
+                .build()
+                .ok()
+        })
+        .as_ref()
+        .ok_or("server_transport")
+}
+
 fn request(config: &Config, route: &doors::Route, path: &str, body: Option<Value>) -> Result<Value, String> {
-    let client = reqwest::blocking::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(15))
-        .build()
-        .map_err(|_| "server_transport")?;
+    let client = shared_blocking_client()?;
     let endpoint = route.url(path);
     let request = if let Some(body) = body {
         client.post(endpoint).json(&body)

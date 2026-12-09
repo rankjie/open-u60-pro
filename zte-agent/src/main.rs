@@ -33,6 +33,7 @@ mod sim;
 mod cellular_line;
 mod sim_identity;
 mod sms;
+mod sms_archive;
 mod sms_history;
 mod sms_forward;
 mod sms_notifications;
@@ -54,9 +55,8 @@ use event_bus::EventBus;
 use handlers::AppState;
 
 const DEFAULT_BIND: &str = "0.0.0.0:9090";
-// 4 workers: tailscale setup/logout are legitimately slow (up to ~1-2 min
-// against the control plane) and must not starve the rest of the API.
-const DEFAULT_THREADS: usize = 4;
+// 8 workers: slow control-plane/modem/LAN calls must not starve dashboard & remote APIs.
+const DEFAULT_THREADS: usize = 8;
 
 fn main() {
     // Diagnostics: `zte-agent esim-native chip info` runs one native eSIM command and exits.
@@ -72,6 +72,9 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("esim-native") {
         std::process::exit(esim_native::cli(&args[2..]));
+    }
+    if args.get(1).map(String::as_str) == Some("import-sms-backup") {
+        std::process::exit(sms_archive::cli_import_backup(&args[2..]));
     }
 
     let bind = std::env::var("ZTE_AGENT_BIND").unwrap_or_else(|_| DEFAULT_BIND.to_string());
@@ -90,6 +93,7 @@ fn main() {
     // Event bus: single `ubus listen` process dispatches to subscribers
     let event_bus = Arc::new(EventBus::new());
     let sms_rx = event_bus.subscribe("zwrt_wms_status_event");
+    let sms_archive_rx = event_bus.subscribe("zwrt_wms_status_event");
     let sms_notification_rx = event_bus.subscribe_many(&["zwrt_wms_status_event", power::RESUMED, sim_identity::EVENT]);
     let charger_rx = event_bus.subscribe("BSP_CHARGER_EVENT");
     let service_rx = event_bus.subscribe("zwrt_servicestatus");
@@ -139,6 +143,7 @@ fn main() {
     state.live_activity.start(Arc::clone(&state), apns_events);
     state.remote_calling.start(Arc::clone(&state), Arc::clone(&wake_recovery));
     state.sms_notifications.start(sms_notification_rx, wake_recovery, Arc::clone(&state));
+    state.sms_archive.start(sms_archive_rx, Arc::clone(&state));
     state.mms.start();
     state.doh.auto_start();
     state.wifi_uplink.attach_connection(state.remote_calling.clone());

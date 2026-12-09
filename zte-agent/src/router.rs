@@ -85,7 +85,7 @@ fn lan_settings(network: &str, dhcp: &str) -> Result<Value, String> {
 fn compute_dhcp_end(base_ip: &str, start: &str, limit: &str) -> String {
     let start_num: u32 = start.parse().unwrap_or(100);
     let limit_num: u32 = limit.parse().unwrap_or(50);
-    let end_host = start_num + limit_num - 1;
+    let end_host = start_num.saturating_add(limit_num).saturating_sub(1);
     // Replace last octet of base IP with end_host
     if let Some(prefix) = base_ip.rfind('.') {
         format!("{}.{end_host}", &base_ip[..prefix])

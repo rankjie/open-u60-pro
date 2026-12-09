@@ -50,7 +50,7 @@ const LOCALAPI_STATUS_REQUEST: &str =
     "GET /localapi/v0/status?peers=false HTTP/1.0\r\nHost: local-tailscaled.sock\r\n\r\n";
 /// A peerless status is a few KB; anything larger is not tailscaled.
 const LOCALAPI_MAX_BYTES: usize = 1024 * 1024;
-const LOG_MAX_BYTES: u64 = 5 * 1024 * 1024;
+const LOG_MAX_BYTES: u64 = 2 * 1024 * 1024;
 /// 2025-01-01 UTC — clock earlier than this means NTP hasn't synced yet.
 const SANE_CLOCK_EPOCH: i64 = 1_735_689_600;
 
@@ -70,8 +70,8 @@ pub struct TailscaleManager {
     /// One state-file restore attempt per enrollment (reset on setup/logout).
     state_restore_attempted: AtomicBool,
     child_pid: Mutex<Option<u32>>,
-    /// Last computed status payload + unix timestamp it was computed at.
-    last_status: Mutex<(Value, i64)>,
+    /// Last computed status payload + monotonic instant it was computed at.
+    last_status: Mutex<(Value, Option<Instant>)>,
     /// Outcome of the most recent update attempt (surfaced in /status).
     last_update: Mutex<Option<Value>>,
     login_url: Mutex<Option<String>>,
@@ -285,7 +285,7 @@ impl TailscaleManager {
             login_in_progress: AtomicBool::new(false),
             state_restore_attempted: AtomicBool::new(false),
             child_pid: Mutex::new(None),
-            last_status: Mutex::new((Value::Null, 0)),
+            last_status: Mutex::new((Value::Null, None)),
             last_update: Mutex::new(None),
             login_url: Mutex::new(None),
             wakelock_held: AtomicBool::new(false),
@@ -525,6 +525,12 @@ impl TailscaleManager {
             }
             last_tick = now;
 
+            // Truncate tmpfs log in place if tailscaled wrote past LOG_MAX_BYTES while running.
+            // Because tailscaled opens LOG_FILE with O_APPEND, in-place truncation frees RAM immediately.
+            if std::fs::metadata(LOG_FILE).is_ok_and(|m| m.len() > LOG_MAX_BYTES) {
+                let _ = OpenOptions::new().write(true).truncate(true).open(LOG_FILE);
+            }
+
             let payload = self.refresh_status();
             let cfg = self.config.lock().unwrap().clone();
 
@@ -748,7 +754,7 @@ impl TailscaleManager {
     /// Fetch `tailscale status --json` and cache the derived payload.
     fn refresh_status(&self) -> Value {
         let payload = self.build_status();
-        *self.last_status.lock().unwrap() = (payload.clone(), unix_now());
+        *self.last_status.lock().unwrap() = (payload.clone(), Some(Instant::now()));
         payload
     }
 
@@ -1063,7 +1069,7 @@ pub fn status(state: &AppState) -> (u16, Value) {
     let mgr = &state.tailscale;
     // Serve cached status if fresh; refresh otherwise
     let (cached, at) = mgr.last_status.lock().unwrap().clone();
-    let payload = if !cached.is_null() && unix_now() - at < 10 {
+    let payload = if !cached.is_null() && at.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
         cached
     } else {
         mgr.refresh_status()

@@ -95,11 +95,16 @@ fn extract_min_ttl_inner(buf: &[u8]) -> Option<u32> {
         if pos + 10 > buf.len() {
             break;
         }
+        let rr_type = u16::from_be_bytes([buf[pos], buf[pos + 1]]);
         let ttl = u32::from_be_bytes([buf[pos + 4], buf[pos + 5], buf[pos + 6], buf[pos + 7]]);
         let rdlength = u16::from_be_bytes([buf[pos + 8], buf[pos + 9]]) as usize;
         pos += 10 + rdlength;
         if pos > buf.len() {
             break;
+        }
+        // RFC 6891: OPT pseudo-RR (type 41) packs extended RCODE/flags in the TTL field.
+        if rr_type == 41 {
+            continue;
         }
         if ttl < min_ttl {
             min_ttl = ttl;
@@ -138,5 +143,41 @@ fn skip_name(buf: &[u8], mut pos: usize) -> Option<usize> {
         pos += 1 + label_len;
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_min_ttl_ignores_edns0_opt_pseudo_rr() {
+        // Minimal DNS response: 1 question (a.com A), 1 answer (A, TTL=300), 1 additional (OPT, TTL=0)
+        let mut p = Vec::new();
+        p.extend_from_slice(&0x1234u16.to_be_bytes()); // ID
+        p.extend_from_slice(&[0x81, 0x80]); // QR=1, RD=1, RA=1, NOERROR
+        p.extend_from_slice(&1u16.to_be_bytes()); // QDCOUNT
+        p.extend_from_slice(&1u16.to_be_bytes()); // ANCOUNT
+        p.extend_from_slice(&0u16.to_be_bytes()); // NSCOUNT
+        p.extend_from_slice(&1u16.to_be_bytes()); // ARCOUNT (OPT)
+        // Question: a.com IN A
+        p.extend_from_slice(&[1, b'a', 3, b'c', b'o', b'm', 0]);
+        p.extend_from_slice(&1u16.to_be_bytes()); // A
+        p.extend_from_slice(&1u16.to_be_bytes()); // IN
+        // Answer: pointer to name, A, IN, TTL=300, 1.2.3.4
+        p.extend_from_slice(&[0xC0, 0x0C]);
+        p.extend_from_slice(&1u16.to_be_bytes());
+        p.extend_from_slice(&1u16.to_be_bytes());
+        p.extend_from_slice(&300u32.to_be_bytes());
+        p.extend_from_slice(&4u16.to_be_bytes());
+        p.extend_from_slice(&[1, 2, 3, 4]);
+        // Additional: root name (0), OPT (type 41), payload 1232, ext-rcode/flags=0, RDLENGTH=0
+        p.push(0);
+        p.extend_from_slice(&41u16.to_be_bytes());
+        p.extend_from_slice(&1232u16.to_be_bytes());
+        p.extend_from_slice(&0u32.to_be_bytes());
+        p.extend_from_slice(&0u16.to_be_bytes());
+
+        assert_eq!(extract_min_ttl(&p), 300);
+    }
 }
 

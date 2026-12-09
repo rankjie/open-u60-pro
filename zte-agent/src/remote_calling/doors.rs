@@ -5,6 +5,7 @@
 //! every path end to end (an authenticated status request) and uses the fastest that answers.
 
 use std::collections::HashMap;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use relay_tunnel::{Door, Tunnel};
@@ -89,13 +90,30 @@ impl Doors {
         if chosen.via != "direct" {
             eprintln!("[doors] using {}", chosen.via);
         }
+        // Close tunnels that were not selected so idle doors do not keep sending QUIC keepalives.
+        {
+            let mut tunnels = self.tunnels.lock().await;
+            tunnels.retain(|address, _| address == &chosen.via);
+        }
         *self.current.lock().unwrap() = Some(chosen.clone());
         chosen
     }
+
+    pub async fn clear(&self) {
+        self.tunnels.lock().await.clear();
+        *self.current.lock().unwrap() = None;
+    }
+}
+
+fn probe_client() -> Option<&'static reqwest::Client> {
+    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
+    CLIENT
+        .get_or_init(|| reqwest::Client::builder().no_proxy().timeout(PROBE_TIMEOUT).build().ok())
+        .as_ref()
 }
 
 async fn probe(route: &Route, token: &str) -> Option<Duration> {
-    let client = reqwest::Client::builder().no_proxy().timeout(PROBE_TIMEOUT).build().ok()?;
+    let client = probe_client()?;
     let started = Instant::now();
     let response = client.get(route.url("v1/status")).bearer_auth(token).send().await.ok()?;
     response.status().is_success().then(|| started.elapsed())

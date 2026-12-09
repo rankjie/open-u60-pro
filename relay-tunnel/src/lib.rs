@@ -185,12 +185,14 @@ pub async fn serve(endpoint: Endpoint, upstream: SocketAddr) {
                     // connection until the QUIC connection ends. An empty, finished request is
                     // still a request and reaches upstream as an immediate EOF.
                     let mut first = vec![0; 16384];
-                    match recv.read(&mut first).await {
-                        Ok(Some(length)) => first.truncate(length),
-                        Ok(None) => first.clear(),
-                        Err(_) => return,
+                    match tokio::time::timeout(Duration::from_secs(30), recv.read(&mut first)).await {
+                        Ok(Ok(Some(length))) => first.truncate(length),
+                        Ok(Ok(None)) => first.clear(),
+                        _ => return,
                     }
-                    let Ok(tcp) = TcpStream::connect(upstream).await else { return };
+                    let Ok(Ok(tcp)) = tokio::time::timeout(Duration::from_secs(5), TcpStream::connect(upstream)).await else {
+                        return;
+                    };
                     pipe(tcp, send, recv, &first).await;
                 });
             }
@@ -229,12 +231,16 @@ impl Door {
         })
     }
 
-    /// Resolves the host now; doors may be named, and names may move between addresses.
+    /// Resolves the host now; prefers IPv4 when dual-stack so IPv4-only links don't fail on AAAA.
     pub async fn resolve(&self) -> io::Result<SocketAddr> {
-        tokio::net::lookup_host((self.host.as_str(), self.port))
-            .await?
+        let mut addrs = tokio::net::lookup_host((self.host.as_str(), self.port)).await?;
+        let first = addrs
             .next()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "door has no address"))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "door has no address"))?;
+        if first.is_ipv4() {
+            return Ok(first);
+        }
+        Ok(addrs.find(|a| a.is_ipv4()).unwrap_or(first))
     }
 }
 
@@ -335,11 +341,17 @@ impl ClientState {
 
     async fn open(&self) -> io::Result<(SendStream, RecvStream)> {
         let connection = self.connection().await?;
+        let failed_id = connection.stable_id();
         match connection.open_bi().await {
             Ok(streams) => Ok(streams),
-            // A connection that died since it was last used is replaced once.
+            // A connection that died since it was last used is replaced once,
+            // taking care not to clobber a newer connection established concurrently.
             Err(_) => {
-                self.connection.lock().await.take();
+                let mut guard = self.connection.lock().await;
+                if guard.as_ref().is_some_and(|c| c.stable_id() == failed_id) {
+                    guard.take();
+                }
+                drop(guard);
                 self.connection().await?.open_bi().await.map_err(io::Error::other)
             }
         }
@@ -409,21 +421,36 @@ impl Drop for Tunnel {
 
 // MARK: - Piping
 
-/// Copies both directions, preserving half-close: an HTTP client that finishes its request
-/// still receives the response.
+/// Copies both directions, preserving clean client half-close while aborting promptly
+/// when the peer or QUIC tunnel dies so tasks and TCP sockets do not leak.
 async fn pipe(tcp: TcpStream, mut send: SendStream, mut recv: RecvStream, first: &[u8]) {
     let _ = tcp.set_nodelay(true);
     let (mut tcp_read, mut tcp_write) = tcp.into_split();
     if tcp_write.write_all(first).await.is_err() {
         return;
     }
-    let outbound = async {
-        let _ = tokio::io::copy(&mut tcp_read, &mut send).await;
+    let mut outbound = std::pin::pin!(async {
+        let res = tokio::io::copy(&mut tcp_read, &mut send).await;
         let _ = send.finish();
-    };
-    let inbound = async {
-        let _ = tokio::io::copy(&mut recv, &mut tcp_write).await;
+        res
+    });
+    let mut inbound = std::pin::pin!(async {
+        let res = tokio::io::copy(&mut recv, &mut tcp_write).await;
         let _ = tcp_write.shutdown().await;
-    };
-    tokio::join!(outbound, inbound);
+        res
+    });
+    tokio::select! {
+        res = &mut outbound => {
+            if res.is_ok() {
+                // Client cleanly half-closed after sending its request: let the response finish.
+                let _ = inbound.await;
+            }
+        }
+        res = &mut inbound => {
+            if res.is_ok() {
+                // Upstream finished cleanly: allow a short grace window for local half-close.
+                let _ = tokio::time::timeout(Duration::from_secs(2), outbound).await;
+            }
+        }
+    }
 }

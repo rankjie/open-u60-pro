@@ -58,7 +58,11 @@ const FULL_SOCKET_SCAN_INTERVAL: Duration = Duration::from_secs(60);
 /// it wakes at most once per interval however many connections open or close.
 /// The 4 MiB receive buffer holds a few thousand events.
 const EVENT_COALESCE: Duration = Duration::from_secs(1);
-const CONTEXT_REFRESH: Duration = Duration::from_secs(1);
+const CONTEXT_REFRESH: Duration = Duration::from_secs(15);
+const PERIODIC_SWEEP_INTERVAL: Duration = Duration::from_secs(600);
+const OVERFLOW_SWEEP_COOLDOWN: Duration = Duration::from_secs(30);
+const FLOWS_SWEEP_THRESHOLD: usize = 8192;
+const MAX_BATCH_EVENTS: usize = 2048;
 
 // ---------------------------------------------------------------------------
 // Conntrack messages
@@ -689,21 +693,24 @@ impl Ledger {
         resolve: &mut dyn FnMut(&CtFlow) -> Resolution,
     ) {
         let (orig, reply) = (flow.orig_bytes.unwrap_or(0), flow.reply_bytes.unwrap_or(0));
-        let tracked = self.flows.entry(flow.id).or_insert_with(|| {
-            let (owner, pending, upload_is_orig) = match resolve(flow) {
-                Resolution::Skip => (None, None, true),
-                Resolution::Owner(owner, up) => (Some(owner), None, up),
-                Resolution::Socket(key, up) => (None, Some(key), up),
-            };
-            Tracked {
-                owner,
-                pending,
-                upload_is_orig,
-                orig: 0,
-                reply: 0,
-                dump_misses: 0,
+        let tracked = match self.flows.entry(flow.id) {
+            std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                let (owner, pending, upload_is_orig) = match resolve(flow) {
+                    Resolution::Skip => return,
+                    Resolution::Owner(owner, up) => (Some(owner), None, up),
+                    Resolution::Socket(key, up) => (None, Some(key), up),
+                };
+                entry.insert(Tracked {
+                    owner,
+                    pending,
+                    upload_is_orig,
+                    orig: 0,
+                    reply: 0,
+                    dump_misses: 0,
+                })
             }
-        });
+        };
         tracked.dump_misses = 0;
         if tracked.pending.is_some() {
             match observation {
@@ -780,6 +787,9 @@ impl Ledger {
             t.dump_misses += 1;
             t.dump_misses < DUMP_MISSES_TO_DROP
         });
+        if self.flows.capacity() > self.flows.len().saturating_mul(4).max(256) {
+            self.flows.shrink_to_fit();
+        }
     }
 
     fn note_ip(&mut self, owner: &Owner, ip: IpAddr) {
@@ -948,21 +958,27 @@ impl Resolver {
         }
     }
 
-    fn resolve(&mut self, flow: &CtFlow) -> Resolution {
-        let mut attribution = self.context.attribute(flow);
-        // An address the context does not place (a new WAN address), or a
-        // LAN address without a known MAC (a device that just joined), is
-        // re-checked once against fresh tables.
-        let unplaced = match &attribution {
+    fn is_unplaced(attribution: &Attribution) -> bool {
+        match attribution {
             Attribution::Count { owner: Owner::Other, .. } => true,
             Attribution::Count { owner: Owner::Device(id), .. } => id.parse::<IpAddr>().is_ok(),
             _ => false,
-        };
-        if unplaced {
-            self.refresh(false);
-            attribution = self.context.attribute(flow);
         }
-        match attribution {
+    }
+
+    fn refresh_if_needed(&mut self, flows: &[CtFlow]) {
+        if self.refreshed.is_some_and(|t| t.elapsed() < CONTEXT_REFRESH) {
+            return;
+        }
+        if self.refreshed.is_none()
+            || flows.iter().any(|f| Self::is_unplaced(&self.context.attribute(f)))
+        {
+            self.refresh(false);
+        }
+    }
+
+    fn resolve_cached(&self, flow: &CtFlow) -> Resolution {
+        match self.context.attribute(flow) {
             Attribution::Skip => Resolution::Skip,
             Attribution::Count { owner, upload_is_orig } => Resolution::Owner(owner, upload_is_orig),
             Attribution::RouterSocket {
@@ -989,6 +1005,7 @@ struct Inner {
     wake: Condvar,
     events_lost: AtomicU64,
     last_save: Mutex<Instant>,
+    last_sweep: Mutex<Instant>,
     last_socket_resolve: Mutex<Option<Instant>>,
     store: PathBuf,
     /// Why accounting is not running, if it is not.
@@ -997,12 +1014,18 @@ struct Inner {
 
 impl Inner {
     fn ingest(&self, flows: &[CtFlow], observation: Observation) {
+        if flows.is_empty() {
+            return;
+        }
+        // Perform any netlink table refresh before acquiring the ledger lock so
+        // API status readers never block behind netlink I/O.
+        self.resolver.lock().unwrap().refresh_if_needed(flows);
         let now = unix_now();
         let day = local_day(now);
         let mut ledger = self.ledger.lock().unwrap();
-        let mut resolver = self.resolver.lock().unwrap();
+        let resolver = self.resolver.lock().unwrap();
         for flow in flows {
-            ledger.observe(flow, observation, day, now, &mut |f| resolver.resolve(f));
+            ledger.observe(flow, observation, day, now, &mut |f| resolver.resolve_cached(f));
         }
     }
 
@@ -1035,6 +1058,7 @@ impl Inner {
         self.resolve_pending();
         let seen: HashSet<u32> = flows.iter().map(|f| f.id).collect();
         self.ledger.lock().unwrap().sweep(&seen);
+        *self.last_sweep.lock().unwrap() = Instant::now();
         Ok(())
     }
 
@@ -1095,13 +1119,27 @@ impl Inner {
     }
 
     /// How long the event thread may block: until the next socket batch is
-    /// allowed while router connections wait for one, otherwise indefinitely.
+    /// allowed while router connections wait for one, or until the next
+    /// periodic conntrack sweep when flows are tracked.
     fn event_wait(&self) -> Option<Duration> {
-        if !self.ledger.lock().unwrap().has_pending() {
-            return None;
+        let (has_pending, has_flows) = {
+            let ledger = self.ledger.lock().unwrap();
+            (ledger.has_pending(), !ledger.flows.is_empty())
+        };
+        let mut wait: Option<Duration> = None;
+        if has_pending {
+            let last = *self.last_socket_resolve.lock().unwrap();
+            let d = last.map_or(Duration::ZERO, |t| SOCKET_RESOLVE_INTERVAL.saturating_sub(t.elapsed()));
+            wait = Some(d);
         }
-        let last = *self.last_socket_resolve.lock().unwrap();
-        Some(last.map_or(Duration::ZERO, |t| SOCKET_RESOLVE_INTERVAL.saturating_sub(t.elapsed())))
+        if has_flows {
+            let sweep_in = PERIODIC_SWEEP_INTERVAL.saturating_sub(self.last_sweep.lock().unwrap().elapsed());
+            wait = Some(match wait {
+                Some(w) => w.min(sweep_in),
+                None => sweep_in,
+            });
+        }
+        wait
     }
 
     fn run_events(&self, socket: io::EventSocket) {
@@ -1117,7 +1155,8 @@ impl Inner {
             };
             let mut created = Vec::new();
             let mut destroyed = Vec::new();
-            while readable {
+            let mut overflowed = false;
+            while readable && created.len() + destroyed.len() < MAX_BATCH_EVENTS {
                 match socket.recv(&mut buf, false) {
                     Ok(Some(n)) => {
                         for (kind, _, payload) in nl_messages(&buf[..n]) {
@@ -1135,8 +1174,10 @@ impl Inner {
                     Err(io::RecvError::Overflow) => {
                         // The kernel dropped events: those connections' final
                         // bytes are lost. Reported in the API, never estimated.
+                        overflowed = true;
                         let lost = self.events_lost.fetch_add(1, Ordering::Relaxed) + 1;
                         eprintln!("[traffic] conntrack event buffer overflowed ({lost} times)");
+                        break;
                     }
                     Err(io::RecvError::Other(e)) => {
                         eprintln!("[traffic] conntrack events: {e}");
@@ -1150,6 +1191,17 @@ impl Inner {
             // finds its process.
             self.resolve_pending();
             self.ingest(&destroyed, Observation::Destroyed);
+            let flow_count = self.ledger.lock().unwrap().flows.len();
+            let since_sweep = self.last_sweep.lock().unwrap().elapsed();
+            let need_sweep = (overflowed && since_sweep >= OVERFLOW_SWEEP_COOLDOWN)
+                || (flow_count > FLOWS_SWEEP_THRESHOLD && since_sweep >= OVERFLOW_SWEEP_COOLDOWN)
+                || (flow_count > 0 && since_sweep >= PERIODIC_SWEEP_INTERVAL);
+            if need_sweep {
+                if let Err(e) = self.dump(Observation::Live) {
+                    eprintln!("[traffic] periodic sweep dump: {e}");
+                    *self.last_sweep.lock().unwrap() = Instant::now();
+                }
+            }
             self.save_if_due(false);
             if readable {
                 std::thread::sleep(EVENT_COALESCE);
@@ -1204,6 +1256,7 @@ impl TrafficUsage {
                 wake: Condvar::new(),
                 events_lost: AtomicU64::new(0),
                 last_save: Mutex::new(Instant::now()),
+                last_sweep: Mutex::new(Instant::now()),
                 last_socket_resolve: Mutex::new(None),
                 store,
                 failure: Mutex::new(None),
@@ -1367,6 +1420,16 @@ mod io {
     /// Sends a dump request and returns every reply message's payload of `kind`.
     fn request_dump(protocol: i32, kind: u16, body: &[u8], want: u16) -> Result<Vec<Vec<u8>>, String> {
         let fd = socket(protocol, 0)?;
+        let tv = libc::timeval { tv_sec: 5, tv_usec: 0 };
+        unsafe {
+            libc::setsockopt(
+                fd.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_RCVTIMEO,
+                &tv as *const _ as *const libc::c_void,
+                std::mem::size_of::<libc::timeval>() as libc::socklen_t,
+            );
+        }
         let len = 16 + body.len();
         let mut msg = Vec::with_capacity(len);
         msg.extend_from_slice(&(len as u32).to_ne_bytes());
@@ -1685,9 +1748,12 @@ mod tests {
         // A connection only seen at its DESTROY is counted in full.
         observe(&mut l, &f(2).with(10, 20), Observation::Destroyed, 11, Some(d.clone()), false);
         assert_eq!(l.owners[&d].total, [2510, 80]);
-        // Skipped connections are tracked but never counted.
+        // Skipped connections are never stored in flows or counted.
+        observe(&mut l, &f(3).with(10, 20), Observation::Live, 11, None, true);
+        assert!(l.flows.is_empty());
         observe(&mut l, &f(3).with(10, 20), Observation::Destroyed, 11, None, true);
         assert_eq!(l.owners.len(), 1);
+        assert!(l.flows.is_empty());
     }
 
     #[test]

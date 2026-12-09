@@ -313,6 +313,11 @@ struct Snapshot {
     clock_error: Option<String>,
     clock_attempt: Option<Instant>,
     clock_baseline: Option<(Instant, SystemTime)>,
+    last_carrier_up: Option<u64>,
+    last_recovery_action: Option<Instant>,
+    last_policy_key: Option<(String, String, Vec<(String, String)>)>,
+    last_policy_sync: Option<Instant>,
+    last_firewall_check: Option<Instant>,
 }
 enum Action {
     Apply,
@@ -324,6 +329,7 @@ pub struct WifiUplink {
     panda: Mutex<Option<Arc<crate::panda::PandaRouter>>>,
     connection: Mutex<Option<Arc<crate::remote_calling::RemoteCalling>>>,
     shared: Mutex<Snapshot>,
+    portal_clients: Mutex<std::collections::HashMap<&'static str, reqwest::blocking::Client>>,
     tx: mpsc::Sender<Action>,
     rx: Mutex<Option<mpsc::Receiver<Action>>>,
     directory: PathBuf,
@@ -364,7 +370,13 @@ impl WifiUplink {
                 clock_error: None,
                 clock_attempt: None,
                 clock_baseline: None,
+                last_carrier_up: None,
+                last_recovery_action: None,
+                last_policy_key: None,
+                last_policy_sync: None,
+                last_firewall_check: None,
             }),
+            portal_clients: Mutex::new(std::collections::HashMap::new()),
             tx,
             rx: Mutex::new(Some(rx)),
             directory: directory.into(),
@@ -394,6 +406,17 @@ impl WifiUplink {
         )
     }
     pub fn edit_hotspot(&self, edit: impl FnOnce() -> (u16, Value)) -> (u16, Value) {
+        struct BusyGuard<'a> {
+            shared: &'a Mutex<Snapshot>,
+            armed: bool,
+        }
+        impl Drop for BusyGuard<'_> {
+            fn drop(&mut self) {
+                if self.armed {
+                    self.shared.lock().unwrap_or_else(|p| p.into_inner()).busy = false;
+                }
+            }
+        }
         {
             let mut s = self.shared.lock().unwrap();
             if s.busy {
@@ -401,9 +424,11 @@ impl WifiUplink {
             }
             s.busy = true;
         }
+        let mut guard = BusyGuard { shared: &self.shared, armed: true };
         let result = edit();
         let mut s = self.shared.lock().unwrap();
         s.busy = false;
+        guard.armed = false;
         if result.0 < 300
             && s.record.config.mode != Mode::Hotspot
             && s.record.phase != "failed"
@@ -528,7 +553,7 @@ impl WifiUplink {
                     && s.record.config.mode != Mode::Hotspot
                     && s.record.phase != "failed"
             };
-            if recover {
+            if recover && !service.try_adopt_running() {
                 service.execute_apply();
             }
             let mut last_probe = Instant::now();
@@ -543,7 +568,7 @@ impl WifiUplink {
                         };
                         if active {
                             service.repair_interface();
-                            service.refresh_link();
+                            service.refresh_link(true);
                             service.check_portal();
                             service.synchronize_clock();
                             last_probe = Instant::now();
@@ -578,7 +603,7 @@ impl WifiUplink {
                         };
                         if active {
                             service.repair_interface();
-                            service.refresh_link();
+                            service.refresh_link(false);
                             if last_probe.elapsed() >= every {
                                 service.check_portal();
                                 service.synchronize_clock();
@@ -751,7 +776,14 @@ impl WifiUplink {
             self.claim_policy()?;
             self.connect(&config)?;
             self.transition("connected", None)?;
-            self.refresh_link();
+            {
+                let mut s = self.shared.lock().unwrap();
+                s.last_carrier_up = read_carrier_up_count(config.band.interface());
+                s.last_policy_key = None;
+                s.last_policy_sync = None;
+                s.last_firewall_check = None;
+            }
+            self.refresh_link(true);
             self.check_portal();
             self.synchronize_clock();
             Ok::<_, String>(())
@@ -953,27 +985,7 @@ impl WifiUplink {
             }
             std::thread::sleep(Duration::from_millis(500));
         }
-        let params = json!({"name":NETWORK,"proto":"dhcp","ifname":iface,"defaultroute":true,"peerdns":true,"metric":10,"hostname":if config.mac_mode==MacMode::Clone {"*"} else {"OpenU60"}});
-        let response = run(
-            "ubus",
-            &[
-                "-t",
-                "3",
-                "call",
-                "network",
-                "add_dynamic",
-                &params.to_string(),
-            ],
-            5,
-        )?;
-        // netifd's successful add_dynamic method has an empty ubus response.
-        if !response.trim().is_empty() {
-            let response: Value = serde_json::from_str(&response)
-                .map_err(|_| "Invalid DHCP interface creation response")?;
-            if response.get("error").is_some() {
-                return Err("DHCP interface could not be created".into());
-            }
-        }
+        create_dhcp_interface(config)?;
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
             let status = network_status()?;
@@ -988,6 +1000,83 @@ impl WifiUplink {
             }
             std::thread::sleep(Duration::from_millis(500));
         }
+    }
+    /// Adopt an already-running station on agent restart/respawn so Wi-Fi and hotspot
+    /// stay up with zero downtime instead of running `/sbin/wifi up`.
+    fn try_adopt_running(&self) -> bool {
+        let record = {
+            let s = self.shared.lock().unwrap();
+            if s.record.phase != "connected" || !s.record.policy_owned || s.record.baseline.is_none() {
+                return false;
+            }
+            s.record.clone()
+        };
+        let iface = record.config.band.interface();
+        if !run("iw", &["dev", iface, "info"], 3)
+            .is_ok_and(|v| v.contains("type managed"))
+        {
+            return false;
+        }
+        let control = self.directory.join("control");
+        if !supplicant_control_active(&control.join(iface)).unwrap_or(false) {
+            return false;
+        }
+        let expected_conf = record.config.supplicant(&control);
+        let current_conf = private_read(&self.directory.join("supplicant.private.conf")).ok();
+        if current_conf.as_deref() != Some(expected_conf.as_bytes()) {
+            return false;
+        }
+        // If netifd lost `openu60_wifi` while the agent was down, recreate it now without bouncing Wi-Fi.
+        if network_status().is_err() {
+            if let Err(error) = create_dhcp_interface(&record.config) {
+                eprintln!("[wifi-uplink] adopt DHCP recreation failed: {error}");
+                return false;
+            }
+            let deadline = Instant::now() + Duration::from_secs(10);
+            while Instant::now() < deadline {
+                if network_status().is_ok_and(|s| s["up"] == true) {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        }
+        {
+            let mut s = self.shared.lock().unwrap();
+            s.last_carrier_up = read_carrier_up_count(iface);
+            s.last_policy_key = None;
+            s.last_policy_sync = None;
+            s.last_firewall_check = None;
+        }
+        self.refresh_link(true);
+        self.check_portal();
+        self.synchronize_clock();
+        eprintln!("[wifi-uplink] adopted active {iface} station without bouncing hotspot");
+        true
+    }
+    fn ensure_supplicant(&self, config: &Config) -> Result<(), String> {
+        let iface = config.band.interface();
+        let control = self.directory.join("control");
+        if supplicant_control_active(&control.join(iface))? {
+            return Ok(());
+        }
+        let profile = self.directory.join("supplicant.private.conf");
+        private_write(&profile, config.supplicant(&control).as_bytes())?;
+        let _ = run("ip", &["link", "set", iface, "up"], 3);
+        run(
+            "wpa_supplicant",
+            &[
+                "-B",
+                "-Dnl80211",
+                "-i",
+                iface,
+                "-c",
+                path(&profile)?,
+                "-P",
+                path(&self.directory.join("supplicant.pid"))?,
+            ],
+            5,
+        )?;
+        Ok(())
     }
     fn execute_scan(&self, band: Band) -> Result<Vec<Network>, String> {
         let iface = {
@@ -1020,15 +1109,55 @@ impl WifiUplink {
         s.record = record;
         Ok(())
     }
-    fn refresh_link(&self) {
-        let config = self.shared.lock().unwrap().record.config.clone();
+    fn refresh_link(&self, force: bool) {
+        let (config, prev_ipv4, prev_policy, need_policy_sync, need_fw_check) = {
+            let s = self.shared.lock().unwrap();
+            let policy_stale = force
+                || s.last_policy_sync.is_none_or(|t| t.elapsed() >= Duration::from_secs(300));
+            let fw_stale = force
+                || s.last_firewall_check.is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
+            (
+                s.record.config.clone(),
+                s.ipv4.clone(),
+                s.last_policy_key.clone(),
+                policy_stale,
+                fw_stale,
+            )
+        };
+        let mut applied_policy: Option<(String, String, Vec<(String, String)>)> = None;
+        let mut checked_firewall = false;
         let result = (|| {
             let status = network_status()?;
             if status["up"] == true {
-                validate_subnet(&status)?;
-                policy_routes(&status)?;
-                if !firewall_present(&config)? {
-                    firewall(Some(&config))?;
+                let new_ipv4 = status["ipv4-address"][0]["address"]
+                    .as_str()
+                    .map(str::to_owned);
+                let ip_changed = new_ipv4 != prev_ipv4;
+                if ip_changed || force {
+                    validate_subnet(&status)?;
+                }
+                let gateway = dhcp_gateway(&status)?;
+                let iface = dhcp_iface(&status)?;
+                let gateway_changed = prev_policy
+                    .as_ref()
+                    .is_none_or(|(prev_if, prev_gw, _)| prev_if != iface || prev_gw != gateway);
+                if ip_changed || gateway_changed || need_policy_sync {
+                    let routes = connected_routes(&run(
+                        "ip",
+                        &["-4", "route", "show", "table", "main", "scope", "link"],
+                        3,
+                    )?)?;
+                    let key = (iface.to_owned(), gateway.to_owned(), routes.clone());
+                    if need_policy_sync || prev_policy.as_ref() != Some(&key) {
+                        apply_policy_routes(iface, gateway, &routes)?;
+                    }
+                    applied_policy = Some(key);
+                }
+                if ip_changed || gateway_changed || need_fw_check {
+                    if !firewall_present(&config)? {
+                        firewall(Some(&config))?;
+                    }
+                    checked_firewall = true;
                 }
             }
             Ok::<_, String>(status)
@@ -1040,36 +1169,120 @@ impl WifiUplink {
                 s.ipv4 = status["ipv4-address"][0]["address"]
                     .as_str()
                     .map(str::to_owned);
+                if let Some(key) = applied_policy {
+                    s.last_policy_key = Some(key);
+                    s.last_policy_sync = Some(Instant::now());
+                }
+                if checked_firewall {
+                    s.last_firewall_check = Some(Instant::now());
+                }
             }
             result => {
                 s.ipv4 = None;
                 s.portal_url = None;
                 s.connectivity = "disconnected".into();
                 s.runtime_error = result.err();
+                s.last_policy_key = None;
+                s.last_policy_sync = None;
+                s.last_firewall_check = None;
             }
         }
     }
     fn repair_interface(&self) {
-        let (config, id) = {
+        let (config, id, last_carrier, last_action) = {
             let s = self.shared.lock().unwrap();
             if s.busy || s.record.phase == "failed" {
                 return;
             }
-            (s.record.config.clone(), s.record.operation_id.clone())
+            (
+                s.record.config.clone(),
+                s.record.operation_id.clone(),
+                s.last_carrier_up,
+                s.last_recovery_action,
+            )
         };
-        if run("iw", &["dev", config.band.interface(), "info"], 3)
+        let iface = config.band.interface();
+        if !run("iw", &["dev", iface, "info"], 3)
             .is_ok_and(|v| v.contains("type managed"))
         {
+            {
+                let mut s = self.shared.lock().unwrap();
+                if s.busy || s.record.operation_id != id {
+                    return;
+                }
+                s.busy = true;
+            }
+            self.execute_apply();
             return;
         }
-        {
-            let mut s = self.shared.lock().unwrap();
-            if s.busy || s.record.operation_id != id {
+        let can_act = last_action.is_none_or(|t| t.elapsed() >= Duration::from_secs(20));
+        let control = self.directory.join("control");
+        // Recover a crashed wpa_supplicant without tearing down the hotspot.
+        match supplicant_control_active(&control.join(iface)) {
+            Ok(false) => {
+                if can_act {
+                    self.shared.lock().unwrap().last_recovery_action = Some(Instant::now());
+                    if let Err(error) = self.ensure_supplicant(&config) {
+                        eprintln!("[wifi-uplink] supplicant recovery failed: {error}");
+                    } else {
+                        eprintln!("[wifi-uplink] restarted wpa_supplicant on {iface}");
+                    }
+                }
                 return;
             }
-            s.busy = true;
+            Err(error) => {
+                eprintln!("[wifi-uplink] control socket check failed: {error}");
+                return;
+            }
+            Ok(true) => {}
         }
-        self.execute_apply();
+        let associated = path(&control)
+            .ok()
+            .and_then(|ctrl| run("wpa_cli", &["-p", ctrl, "-i", iface, "status"], 3).ok())
+            .is_some_and(|status| status.lines().any(|l| l == "wpa_state=COMPLETED"));
+        if !associated {
+            return;
+        }
+        let carrier_now = read_carrier_up_count(iface);
+        let carrier_rejoined = match (last_carrier, carrier_now) {
+            (Some(prev), Some(curr)) => curr > prev,
+            _ => false,
+        };
+        if carrier_now.is_some() {
+            self.shared.lock().unwrap().last_carrier_up = carrier_now;
+        }
+        match network_status() {
+            Err(_) => {
+                // netifd removed openu60_wifi (e.g., netifd restart or external teardown); recreate it.
+                if can_act {
+                    {
+                        let mut s = self.shared.lock().unwrap();
+                        s.last_recovery_action = Some(Instant::now());
+                        s.last_policy_key = None;
+                        s.last_policy_sync = None;
+                        s.last_firewall_check = None;
+                    }
+                    match create_dhcp_interface(&config) {
+                        Ok(()) => eprintln!("[wifi-uplink] recreated missing {NETWORK} DHCP interface on {iface}"),
+                        Err(error) => eprintln!("[wifi-uplink] recreate {NETWORK} failed: {error}"),
+                    }
+                }
+            }
+            Ok(status) if status["up"] != true => {
+                // Interface exists but has no lease; nudge udhcpc out of backoff.
+                if can_act {
+                    self.shared.lock().unwrap().last_recovery_action = Some(Instant::now());
+                    let method = if status["pending"] == true { "renew" } else { "up" };
+                    let _ = run("ubus", &["-t", "3", "call", &format!("network.interface.{NETWORK}"), method], 4);
+                }
+            }
+            Ok(_) if carrier_rejoined => {
+                // Wi-Fi dropped and re-associated while force_link kept the interface up: verify lease now.
+                self.shared.lock().unwrap().last_recovery_action = Some(Instant::now());
+                let _ = run("ubus", &["-t", "3", "call", &format!("network.interface.{NETWORK}"), "renew"], 4);
+            }
+            Ok(_) => {}
+        }
     }
     fn check_portal(&self) {
         let iface = {
@@ -1079,7 +1292,18 @@ impl WifiUplink {
             }
             s.record.config.band.interface()
         };
-        let result = probe_portal(iface);
+        let client = {
+            let mut clients = self.portal_clients.lock().unwrap();
+            if let Some(c) = clients.get(iface) {
+                Ok(c.clone())
+            } else {
+                build_portal_client(iface).map(|c| {
+                    clients.insert(iface, c.clone());
+                    c
+                })
+            }
+        };
+        let result = client.and_then(|c| probe_portal_with(&c));
         let mut s = self.shared.lock().unwrap();
         match result {
             Ok((state, url)) => {
@@ -1326,13 +1550,17 @@ fn connected_routes(text: &str) -> Result<Vec<(String, String)>, String> {
     Ok(routes)
 }
 
-fn policy_routes(status: &Value) -> Result<(), String> {
+fn dhcp_iface(status: &Value) -> Result<&str, String> {
     let iface = status["l3_device"]
         .as_str()
         .ok_or("Missing Wi-Fi DHCP interface")?;
     if !["wlan0", "wlan2"].contains(&iface) {
         return Err("Unexpected Wi-Fi DHCP interface".into());
     }
+    Ok(iface)
+}
+
+fn dhcp_gateway(status: &Value) -> Result<&str, String> {
     let gateway = status["route"]
         .as_array()
         .ok_or("Missing DHCP routes")?
@@ -1343,16 +1571,76 @@ fn policy_routes(status: &Value) -> Result<(), String> {
     gateway
         .parse::<Ipv4Addr>()
         .map_err(|_| "Invalid DHCP gateway")?;
+    Ok(gateway)
+}
+
+fn dhcp_interface_params(config: &Config) -> Value {
+    let iface = config.band.interface();
+    // `force_link: true` keeps OpenWrt netifd from marking a dynamic interface
+    // IFC_REMOVE and permanently deleting it (and killing udhcpc) when the
+    // upstream Wi-Fi temporarily drops carrier.
+    json!({
+        "name": NETWORK,
+        "proto": "dhcp",
+        "ifname": iface,
+        "defaultroute": true,
+        "peerdns": true,
+        "metric": 10,
+        "force_link": true,
+        "hostname": if config.mac_mode == MacMode::Clone { "*" } else { "OpenU60" }
+    })
+}
+
+fn create_dhcp_interface(config: &Config) -> Result<(), String> {
+    let params = dhcp_interface_params(config);
+    let response = run(
+        "ubus",
+        &[
+            "-t",
+            "3",
+            "call",
+            "network",
+            "add_dynamic",
+            &params.to_string(),
+        ],
+        5,
+    )?;
+    // netifd's successful add_dynamic method has an empty ubus response.
+    if !response.trim().is_empty() {
+        let response: Value = serde_json::from_str(&response)
+            .map_err(|_| "Invalid DHCP interface creation response")?;
+        if response.get("error").is_some() {
+            return Err("DHCP interface could not be created".into());
+        }
+    }
+    Ok(())
+}
+
+fn read_carrier_up_count(iface: &str) -> Option<u64> {
+    std::fs::read_to_string(format!("/sys/class/net/{iface}/carrier_up_count"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+fn policy_routes(status: &Value) -> Result<(), String> {
+    let iface = dhcp_iface(status)?;
+    let gateway = dhcp_gateway(status)?;
     let routes = connected_routes(&run(
         "ip",
         &["-4", "route", "show", "table", "main", "scope", "link"],
         3,
     )?)?;
+    apply_policy_routes(iface, gateway, &routes)
+}
+
+fn apply_policy_routes(iface: &str, gateway: &str, routes: &[(String, String)]) -> Result<(), String> {
     for (prefix, dev) in routes {
         run(
             "ip",
             &[
-                "-4", "route", "replace", &prefix, "dev", &dev, "table", "2060",
+                "-4", "route", "replace", prefix, "dev", dev, "table", "2060",
             ],
             3,
         )?;
@@ -1483,6 +1771,7 @@ fn run(program: &str, args: &[&str], seconds: u64) -> Result<String, String> {
     let mut output = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(seconds);
     let mut exited = None;
+    let mut wait_ms = 2u64;
     let status = loop {
         let mut buffer = [0; 8192];
         let mut read_error = false;
@@ -1521,7 +1810,8 @@ fn run(program: &str, args: &[&str], seconds: u64) -> Result<String, String> {
         if Instant::now() >= deadline {
             break Err("Wi-Fi command timed out");
         }
-        std::thread::sleep(Duration::from_millis(30));
+        std::thread::sleep(Duration::from_millis(wait_ms));
+        wait_ms = (wait_ms * 2).min(30);
     };
     if status.is_err() {
         unsafe {
@@ -1971,7 +2261,7 @@ fn portal_result(
 fn probe_interval(connectivity: &str) -> Duration {
     Duration::from_secs(if connectivity == "online" { 600 } else { 30 })
 }
-fn probe_portal(iface: &str) -> Result<(&'static str, Option<String>), String> {
+fn build_portal_client(iface: &str) -> Result<reqwest::blocking::Client, String> {
     let builder = reqwest::blocking::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -1980,9 +2270,12 @@ fn probe_portal(iface: &str) -> Result<(&'static str, Option<String>), String> {
     let builder = builder.interface(iface);
     #[cfg(not(target_os = "linux"))]
     let _ = iface;
-    let client = builder
+    builder
         .build()
-        .map_err(|_| "Cannot create connectivity probe")?;
+        .map_err(|_| "Cannot create connectivity probe".into())
+}
+
+fn probe_portal_with(client: &reqwest::blocking::Client) -> Result<(&'static str, Option<String>), String> {
     let response = client
         .get(PROBE)
         .send()
@@ -2277,5 +2570,18 @@ mod tests {
         assert!(!status.to_string().contains("synthetic-password"));
         assert_eq!(service.ui_request(&vec![b' '; 8193]).0, 413);
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn dhcp_interface_enables_force_link_so_carrier_drops_do_not_delete_it() {
+        let mut c = config();
+        c.band = Band::Five;
+        let params = dhcp_interface_params(&c);
+        assert_eq!(params["name"], NETWORK);
+        assert_eq!(params["ifname"], "wlan2");
+        assert_eq!(params["force_link"], true);
+        assert_eq!(params["hostname"], "OpenU60");
+        c.mac_mode = MacMode::Clone;
+        assert_eq!(dhcp_interface_params(&c)["hostname"], "*");
     }
 }

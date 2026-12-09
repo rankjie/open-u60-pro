@@ -16,6 +16,7 @@ pub struct AppState {
     pub powerbank_reserve: Arc<crate::powerbank_reserve::PowerbankReserve>,
     pub sim_phone_numbers: crate::sim::SimPhoneNumbers,
     pub sms_history: Arc<crate::sms_history::SMSHistory>,
+    pub sms_archive: Arc<crate::sms_archive::SMSArchive>,
     pub wifi_uplink: Arc<crate::wifi_uplink::WifiUplink>,
     pub management: crate::management::Management,
     pub sms_notifications: Arc<crate::sms_notifications::SMSNotifications>,
@@ -56,6 +57,7 @@ impl AppState {
             powerbank_reserve: Arc::new(crate::powerbank_reserve::PowerbankReserve::new()),
             sim_phone_numbers: crate::sim::SimPhoneNumbers::new(),
             sms_history: Arc::new(crate::sms_history::SMSHistory::new()),
+            sms_archive: Arc::new(crate::sms_archive::SMSArchive::new()),
             wifi_uplink: Arc::new(crate::wifi_uplink::WifiUplink::new()),
             management: crate::management::Management::new(),
             sms_notifications: Arc::new(crate::sms_notifications::SMSNotifications::new()),
@@ -277,13 +279,16 @@ fn uci_unquote(raw: &str) -> String {
 /// GET /api/data-usage
 pub fn data_usage(_state: &AppState) -> (u16, Value) {
     let section = "zwrt_data_commit.wwancid1dst";
+    let map = ubus::uci_show(section)
+        .map(|show| ubus::uci_show_map(&show))
+        .unwrap_or_default();
 
     let read_period = |prefix: &str| -> Value {
         let get = |suffix: &str| -> Value {
             let key = format!("{section}.{prefix}_{suffix}");
-            match ubus::uci_get(&key) {
-                Ok(v) => v.parse::<u64>().map(Value::from).unwrap_or(Value::from(v)),
-                Err(_) => Value::Null,
+            match map.get(&key) {
+                Some(v) => v.parse::<u64>().map(Value::from).unwrap_or_else(|_| Value::from(v.clone())),
+                None => Value::Null,
             }
         };
         json!({

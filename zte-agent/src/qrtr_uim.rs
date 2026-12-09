@@ -168,16 +168,22 @@ pub(crate) fn send_to(fd: &OwnedFd, node: u32, port: u32, buf: &[u8]) -> Result<
 
 /// Waits until `deadline` for one datagram; returns its length and sender (node, port).
 pub(crate) fn recv_from(fd: &OwnedFd, buf: &mut [u8], deadline: Instant) -> Result<(usize, u32, u32), String> {
-    let left = deadline.saturating_duration_since(Instant::now());
-    let mut pfd = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-    let ms = left.as_millis().min(i32::MAX as u128) as libc::c_int;
-    // SAFETY: one valid pollfd.
-    let ready = unsafe { libc::poll(&mut pfd, 1, ms) };
-    if ready < 0 {
-        return Err(os_err("QRTR poll"));
-    }
-    if ready == 0 {
-        return Err("modem did not answer in time".into());
+    loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        let mut pfd = libc::pollfd { fd: fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let ms = left.as_millis().min(i32::MAX as u128) as libc::c_int;
+        // SAFETY: one valid pollfd.
+        let ready = unsafe { libc::poll(&mut pfd, 1, ms) };
+        if ready < 0 {
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return Err(os_err("QRTR poll"));
+        }
+        if ready == 0 {
+            return Err("modem did not answer in time".into());
+        }
+        break;
     }
     // SAFETY: zeroed sockaddr_qrtr is a valid value for the kernel to fill.
     let mut addr: SockaddrQrtr = unsafe { std::mem::zeroed() };

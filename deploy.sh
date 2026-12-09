@@ -26,7 +26,7 @@ fi
 
 # 3. Deploy binary
 echo "Deploying binary..."
-$SSH "killall zte-agent 2>/dev/null; sleep 1"
+$SSH "if [ -x /etc/init.d/openu60-agent ]; then /etc/init.d/openu60-agent stop; fi; killall zte-agent 2>/dev/null || true; sleep 1"
 cat "$BINARY" | $SSH "cat > $REMOTE_BIN && chmod +x $REMOTE_BIN"
 
 # 4. Update password in startup script

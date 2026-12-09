@@ -57,6 +57,7 @@ pub fn start(bind: &str, threads: usize, state: Arc<AppState>) {
                 let request = match server.recv() {
                     Ok(r) => r,
                     Err(_) => {
+                        std::thread::sleep(std::time::Duration::from_millis(50));
                         continue;
                     }
                 };
@@ -71,17 +72,21 @@ pub fn start(bind: &str, threads: usize, state: Arc<AppState>) {
     }
 }
 
-/// SO_KEEPALIVE with a 5 min idle / 60 s interval / 3 probes: a dead peer is
-/// detected within ~8 min and its tiny_http thread exits. Linux only; the
-/// values are inherited by accepted sockets.
+/// Configure SO_KEEPALIVE (60s idle / 15s interval / 3 probes -> ~105s dead peer detection)
+/// on the listener so accepted sockets inherit it and vanished clients cannot pin HTTP worker
+/// threads indefinitely.
+///
+/// NOTE: Never set `SO_RCVTIMEO` on the listening socket! On Linux `SO_RCVTIMEO` applies to
+/// `accept(2)` itself, causing `accept()` to fail with `EAGAIN` after idle timeout and
+/// making `tiny_http`'s acceptor thread exit and close port 9090 permanently.
 #[cfg(target_os = "linux")]
 fn set_tcp_keepalive(listener: &std::net::TcpListener) {
     use std::os::unix::io::AsRawFd;
     let fd = listener.as_raw_fd();
     let opts: [(libc::c_int, libc::c_int, libc::c_int); 4] = [
         (libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1),
-        (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, 300),
-        (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 60),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPIDLE, 60),
+        (libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 15),
         (libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 3),
     ];
     for (level, name, value) in opts {
@@ -112,13 +117,13 @@ fn handle_request(mut request: Request, state: &AppState) {
 
     // Discovery contains only public identity/time, never a credential or configuration.
     if method == Method::Get && path == "/api/identity" {
-        let status = state.remote_calling.status();
-        let data = &status["data"];
-        if status["ok"] != true {
-            respond(request, 503, status);
-        } else {
-            respond(request, 200, json!({"ok":true,"data":{"protocol":1,
-                "routerId":data["routerId"],"agentTime":data["agentTime"]}}));
+        match state.remote_calling.identity() {
+            Ok((router_id, agent_time)) => respond(
+                request,
+                200,
+                json!({"ok":true,"data":{"protocol":1,"routerId":router_id,"agentTime":agent_time}}),
+            ),
+            Err(code) => respond(request, 503, json!({"ok":false,"error":code})),
         }
         return;
     }
@@ -162,20 +167,29 @@ fn handle_request(mut request: Request, state: &AppState) {
         return;
     }
 
-    // Read body
+    // Read body with an explicit upper bound on every route to prevent OOM.
     let mut body = Vec::new();
-    if path.starts_with("/api/live-activity") || path.starts_with("/api/remote-calling") || path.starts_with("/api/calling") || path.starts_with("/api/wifi/uplink") || path.starts_with("/api/panda/") || path == "/api/management" {
-        let limit = if path == "/api/management" { 98304 } else if path.starts_with("/api/panda/") { 65536 } else if path.starts_with("/api/live-activity") { 4096 } else { 8192 };
-        if std::io::Read::read_to_end(&mut request.as_reader().take((limit + 1) as u64), &mut body).is_err() {
-            respond(request, 400, json!({"ok":false,"error":"incomplete_request_body"}));
-            return;
-        }
-        if body.len() > limit {
-            respond(request, 413, json!({"ok": false, "error": "body too large"}));
-            return;
-        }
+    let limit = if path == "/api/management" {
+        98304
+    } else if path.starts_with("/api/panda/") {
+        65536
+    } else if path.starts_with("/api/live-activity") {
+        4096
+    } else if path.starts_with("/api/remote-calling")
+        || path.starts_with("/api/calling")
+        || path.starts_with("/api/wifi/uplink")
+    {
+        8192
     } else {
-        let _ = std::io::Read::read_to_end(&mut request.as_reader(), &mut body);
+        262_144
+    };
+    if std::io::Read::read_to_end(&mut request.as_reader().take((limit + 1) as u64), &mut body).is_err() {
+        respond(request, 400, json!({"ok":false,"error":"incomplete_request_body"}));
+        return;
+    }
+    if body.len() > limit {
+        respond(request, 413, json!({"ok": false, "error": "body too large"}));
+        return;
     }
 
     let (status, body_json) = if method == Method::Post && path == "/api/management" {
@@ -289,6 +303,7 @@ pub fn route(method: &Method, path: &str, state: &AppState, body: &[u8]) -> (u16
         (&Method::Post, "/api/sms/list") => sms::sms_list(state, body),
         (&Method::Post, "/api/batch") => crate::batch::handle(state, body),
         (&Method::Get, "/api/sms/capacity") => sms::sms_capacity(state),
+        (&Method::Get, "/api/sms/archive/status") => (200, state.sms_archive.status()),
         (&Method::Post, "/api/sms/send") => sms::sms_send(state, body),
         (&Method::Post, "/api/sms/delete") => sms::sms_delete(state, body),
         (&Method::Post, "/api/sms/read") => sms::sms_mark_read(state, body),

@@ -1,0 +1,48 @@
+#!/bin/sh /etc/rc.common
+START=98
+USE_PROCD=1
+
+# Supervised OpenU60 zte-agent service.
+# Installed at /etc/init.d/openu60-agent (started by /data/local/tmp/start_zte_agent.sh
+# from /etc/rc.local; intentionally NOT enabled in /etc/rc.d/ to stay clear of ZTE
+# daemon management).
+#
+# Secrets are loaded by /data/openu60-agent/run.sh just before `exec /data/zte-agent`,
+# so ZTE_AGENT_PASSWORD is never exposed in procd / `ubus call service list`.
+
+start_service() {
+    test -x /data/zte-agent || return 1
+    umask 077
+    mkdir -p /data/openu60-agent
+    chmod 700 /data/openu60-agent
+    cat > /data/openu60-agent/run.sh <<'EOF'
+#!/bin/sh
+umask 077
+if [ -f /data/openu60-agent/env.sh ]; then
+    . /data/openu60-agent/env.sh
+elif [ -f /data/local/tmp/start_zte_agent.sh ]; then
+    eval "$(grep '^export ' /data/local/tmp/start_zte_agent.sh)"
+fi
+# Reap any orphaned `ubus listen` left behind by a SIGKILL/OOM of zte-agent
+# (execing /bin/ubus transitions SELinux domain sys.subj -> ubus.subj, which clears PR_SET_PDEATHSIG).
+for p in $(pidof ubus 2>/dev/null); do
+    if [ "$(awk '{print $4}' /proc/$p/stat 2>/dev/null)" = "1" ] && grep -q 'zwrt_wms_status_event' /proc/$p/cmdline 2>/dev/null; then
+        kill -9 "$p" 2>/dev/null || true
+    fi
+done
+# Cap log size on restart too; zte-agent truncates this O_APPEND file in place at 2 MiB.
+if [ -f /tmp/zte-agent.log ] && [ "$(wc -c < /tmp/zte-agent.log 2>/dev/null || echo 0)" -gt 2097152 ]; then
+    cp /tmp/zte-agent.log /tmp/zte-agent.log.prev 2>/dev/null
+    : > /tmp/zte-agent.log
+fi
+exec /data/zte-agent >>/tmp/zte-agent.log 2>&1
+EOF
+    chmod 700 /data/openu60-agent/run.sh
+
+    procd_open_instance
+    procd_set_param command /bin/sh /data/openu60-agent/run.sh
+    # Unlimited respawn on crash/OOM: 3600s threshold, 5s backoff, 0 = never give up.
+    procd_set_param respawn 3600 5 0
+    procd_set_param term_timeout 15
+    procd_close_instance
+}

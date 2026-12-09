@@ -66,7 +66,11 @@ impl SharedAgent {
     }
 }
 
+const MAX_DNS_RESPONSE_BYTES: usize = 65_535;
+
 pub fn query_doh(agent: &ureq::Agent, dns_query: &[u8], url: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+
     let mut response = agent
         .post(url)
         .header("Content-Type", "application/dns-message")
@@ -74,10 +78,16 @@ pub fn query_doh(agent: &ureq::Agent, dns_query: &[u8], url: &str) -> Result<Vec
         .send(dns_query)
         .map_err(|e| format!("DoH request failed: {e}"))?;
 
-    let body = response
+    let mut body = Vec::new();
+    response
         .body_mut()
-        .read_to_vec()
+        .as_reader()
+        .take((MAX_DNS_RESPONSE_BYTES as u64) + 1)
+        .read_to_end(&mut body)
         .map_err(|e| format!("DoH read failed: {e}"))?;
+    if body.len() > MAX_DNS_RESPONSE_BYTES {
+        return Err("DoH response too large".into());
+    }
     Ok(body)
 }
 

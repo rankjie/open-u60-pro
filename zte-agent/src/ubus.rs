@@ -2,9 +2,9 @@ use std::process::Command;
 
 use serde_json::Value;
 
-/// Call `ubus call <object> <method> [<params>]` and parse JSON output.
+/// Call `ubus call <object> <method> [<params>]` with a bounded timeout and parse JSON output.
 pub fn call(object: &str, method: &str, params: Option<&str>) -> Result<Value, String> {
-    call_with_timeout(object, method, params, None)
+    call_with_timeout(object, method, params, Some(15))
 }
 
 pub fn call_bounded(object: &str, method: &str, params: Option<&str>, seconds: u8) -> Result<Value, String> {

@@ -8,18 +8,32 @@ use serde_json::{json, Value};
 use crate::handlers::AppState;
 use crate::ubus;
 
-const SMS_DB_PATH: &str = "/etc_rw/ztembb/ztesms/sms_db/sms.db";
+pub(crate) const SMS_DB_PATH: &str = "/etc_rw/ztembb/ztesms/sms_db/sms.db";
 /// zte_topsw_wms stores this key instead of an incoming MMS notification (the firmware screen
 /// translates it); the notification itself is captured by `crate::mms`.
-const MMS_PLACEHOLDER: &str = "multimedia_information";
+pub(crate) const MMS_PLACEHOLDER: &str = "multimedia_information";
 const MMS_TEXT: &str = "MMS message";
+/// Keep `/api/sms/list` safely below `management::RESPONSE_LIMIT` (512 KiB) so Remote Calling
+/// / Relay never hits HTTP 413 even as `/data/openu60-sms/archive.json` grows over time.
+const MAX_LIST_RESPONSE_BYTES: usize = 460 * 1024;
 
 /// The text to show for a stored message body.
 pub(crate) fn message_text(content: String) -> String {
     if content == MMS_PLACEHOLDER { MMS_TEXT.to_string() } else { content }
 }
 
+/// Encode plain UTF-8 text as uppercase UTF-16BE hex (matching firmware / app format).
+pub(crate) fn encode_utf16_hex(text: &str) -> String {
+    text.encode_utf16()
+        .map(|unit| format!("{unit:04X}"))
+        .collect()
+}
+
 pub(crate) fn query_database(sql: &str, max_bytes: u64) -> Result<String, &'static str> {
+    query_database_at(SMS_DB_PATH, sql, max_bytes)
+}
+
+pub(crate) fn query_database_at(db_path: &str, sql: &str, max_bytes: u64) -> Result<String, &'static str> {
     let mut child = Command::new("/usr/bin/sqlite3")
         .args([
             "-cmd",
@@ -27,7 +41,7 @@ pub(crate) fn query_database(sql: &str, max_bytes: u64) -> Result<String, &'stat
             "-readonly",
             "-separator",
             "\t",
-            SMS_DB_PATH,
+            db_path,
             sql,
         ])
         .stdin(Stdio::null())
@@ -98,12 +112,37 @@ pub(crate) fn decode_database_text(value: &str) -> Result<String, &'static str> 
 }
 
 
+fn json_i64(value: Option<&Value>) -> Option<i64> {
+    value.and_then(|v| v.as_i64().or_else(|| v.as_str()?.trim().parse().ok()))
+}
+
 pub fn sms_list(state: &AppState, body: &[u8]) -> (u16, Value) {
     let parsed: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(_) => return (400, json!({"ok": false, "error": "invalid JSON"})),
     };
-    let result = ubus::call("zwrt_wms", "zte_libwms_get_sms_data", Some(&parsed.to_string()))
+    let page = json_i64(parsed.get("page")).unwrap_or(0).max(0) as usize;
+    let data_per_page = json_i64(parsed.get("data_per_page"))
+        .unwrap_or(500)
+        .clamp(1, 2000) as usize;
+    let mem_store = json_i64(parsed.get("mem_store"));
+    let tags = json_i64(parsed.get("tags"));
+    let ascending = parsed
+        .get("order_by")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s.to_ascii_lowercase().contains("asc"));
+
+    // Firmware holds at most 100 NV rows (and typically <= 50 with auto-archiving).
+    // Always fetch page 0 from firmware so pagination across combined live + archived
+    // messages works seamlessly on any page.
+    let mut ubus_query = parsed.clone();
+    if let Some(obj) = ubus_query.as_object_mut() {
+        obj.insert("page".into(), json!(0));
+        obj.insert("data_per_page".into(), json!(200));
+    }
+
+    let _guard = state.sms_archive.read_lock();
+    let result = ubus::call("zwrt_wms", "zte_libwms_get_sms_data", Some(&ubus_query.to_string()))
         .and_then(|mut data| {
             let ids = message_ids(&data).map_err(str::to_string)?;
             if !ids.is_empty() {
@@ -118,6 +157,23 @@ pub fn sms_list(state: &AppState, body: &[u8]) -> (u16, Value) {
             }
             state.sms_history.decorate(state, &mut data)?;
             state.mms.decorate(&mut data)?;
+
+            let live = data
+                .get_mut("messages")
+                .and_then(Value::as_array_mut)
+                .map(std::mem::take)
+                .unwrap_or_default();
+            let merged = state.sms_archive.merge_list(
+                live,
+                mem_store,
+                tags,
+                page,
+                data_per_page,
+                ascending,
+                MAX_LIST_RESPONSE_BYTES,
+                &state.mms,
+            );
+            data["messages"] = Value::Array(merged);
             Ok(data)
         });
     match result {
@@ -151,15 +207,30 @@ fn restore_message_text(data: &mut Value, rows: &str) -> Result<(), &'static str
         let (sender, content) = stored.get(&message_id(message)?).ok_or("sms_message_disappeared")?;
         message["number"] = json!(sender);
         // Preserve the established UTF-16BE hex response used by both apps.
-        let encoded = content.encode_utf16().map(|unit| format!("{unit:04X}")).collect::<String>();
-        message["content"] = json!(encoded);
+        message["content"] = json!(encode_utf16_hex(content));
     }
     Ok(())
 }
 
-pub fn sms_capacity(_state: &AppState) -> (u16, Value) {
+pub fn sms_capacity(state: &AppState) -> (u16, Value) {
     match ubus::call("zwrt_wms", "zwrt_wms_get_wms_capacity", Some("{}")) {
-        Ok(data) => (200, json!({"ok": true, "data": data})),
+        Ok(mut data) => {
+            if let Some(obj) = data.as_object_mut() {
+                obj.insert("sms_archive_total".into(), json!(state.sms_archive.count()));
+                obj.insert(
+                    "sms_archive_threshold".into(),
+                    json!(crate::sms_archive::ARCHIVE_TRIGGER_COUNT),
+                );
+                obj.insert(
+                    "sms_archive_keep".into(),
+                    json!(crate::sms_archive::ARCHIVE_KEEP_COUNT),
+                );
+                if let Some(err) = state.sms_archive.last_error() {
+                    obj.insert("sms_archive_error".into(), json!(err));
+                }
+            }
+            (200, json!({"ok": true, "data": data}))
+        }
         Err(e) => (503, json!({"ok": false, "error": e})),
     }
 }
@@ -183,7 +254,7 @@ pub fn sms_send(state: &AppState, body: &[u8]) -> (u16, Value) {
 /// `{"result": 3}` without deleting SIM-stored rows. The daemon's listing reads from
 /// `/etc_rw/ztembb/ztesms/sms_db/sms.db`, so we fall back to a direct SQLite DELETE for any
 /// id that survived the ubus call.
-pub fn sms_delete(_state: &AppState, body: &[u8]) -> (u16, Value) {
+pub fn sms_delete(state: &AppState, body: &[u8]) -> (u16, Value) {
     let parsed: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(_) => return (400, json!({"ok": false, "error": "invalid JSON"})),
@@ -195,9 +266,49 @@ pub fn sms_delete(_state: &AppState, body: &[u8]) -> (u16, Value) {
         Err(e) => return (400, json!({"ok": false, "error": e})),
     };
 
-    let ubus_result = ubus::call("zwrt_wms", "zwrt_wms_delete_sms", Some(&parsed.to_string()));
+    let _guard = state.sms_archive.write_lock();
+    let u64_ids: Vec<u64> = ids.iter().filter_map(|&n| u64::try_from(n).ok()).collect();
+    let archive_deleted = match state.sms_archive.delete_ids(&u64_ids) {
+        Ok(removed) => removed,
+        Err(e) => {
+            eprintln!("[sms-archive] delete failed: {e}");
+            Vec::new()
+        }
+    };
 
-    let survivors = match db_filter_existing(&ids) {
+    // Determine which requested IDs still live in firmware sms.db.
+    let firmware_ids = match db_filter_existing(&ids) {
+        Ok(existing) => existing,
+        Err(e) => {
+            if !archive_deleted.is_empty() {
+                return (
+                    200,
+                    json!({"ok": true, "deleted_via": "archive", "ids": archive_deleted, "warning": format!("db check skipped: {e}")}),
+                );
+            }
+            let ubus_result = ubus::call("zwrt_wms", "zwrt_wms_delete_sms", Some(&parsed.to_string()));
+            return match ubus_result {
+                Ok(data) => (200, json!({"ok": true, "data": data, "warning": format!("db check skipped: {e}")})),
+                Err(ubus_err) => (503, json!({"ok": false, "error": format!("ubus: {ubus_err}; db: {e}")})),
+            };
+        }
+    };
+
+    if firmware_ids.is_empty() {
+        return (
+            200,
+            json!({"ok": true, "deleted_via": if archive_deleted.is_empty() { "none" } else { "archive" }, "ids": archive_deleted}),
+        );
+    }
+
+    let fw_id_str = join_ids(&firmware_ids);
+    let ubus_result = ubus::call(
+        "zwrt_wms",
+        "zwrt_wms_delete_sms",
+        Some(&json!({"id": fw_id_str}).to_string()),
+    );
+
+    let survivors = match db_filter_existing(&firmware_ids) {
         Ok(v) => v,
         Err(e) => {
             return match ubus_result {
@@ -210,22 +321,34 @@ pub fn sms_delete(_state: &AppState, body: &[u8]) -> (u16, Value) {
     if survivors.is_empty() {
         return (
             200,
-            json!({"ok": true, "data": ubus_result.unwrap_or(Value::Null), "deleted_via": "ubus"}),
+            json!({"ok": true, "data": ubus_result.unwrap_or(Value::Null), "deleted_via": "ubus", "archive_ids": archive_deleted}),
         );
     }
 
     match db_delete_ids(&survivors) {
         Ok(()) => (
             200,
-            json!({"ok": true, "deleted_via": "sqlite", "ids": survivors}),
+            json!({"ok": true, "deleted_via": "sqlite", "ids": survivors, "archive_ids": archive_deleted}),
         ),
         Err(e) => (503, json!({"ok": false, "error": format!("sqlite delete failed: {e}")})),
     }
 }
 
-/// Parse the legacy ZTE id format (semicolon-joined with trailing `;`).
+fn join_ids(ids: &[i64]) -> String {
+    let mut out = String::new();
+    for id in ids {
+        out.push_str(&id.to_string());
+        out.push(';');
+    }
+    out
+}
+
+/// Parse the legacy ZTE id format (semicolon-joined with trailing `;`) or a single integer.
 fn parse_ids(field: Option<&Value>) -> Result<Vec<i64>, String> {
     let raw = field.ok_or_else(|| "missing 'id' field".to_string())?;
+    if let Some(n) = raw.as_i64() {
+        return Ok(vec![n]);
+    }
     let s = raw.as_str().ok_or_else(|| "'id' must be a string".to_string())?;
     let mut out = Vec::new();
     for part in s.split(';') {
@@ -293,11 +416,45 @@ fn db_delete_ids(ids: &[i64]) -> Result<(), String> {
     Ok(())
 }
 
-pub fn sms_mark_read(_state: &AppState, body: &[u8]) -> (u16, Value) {
+pub fn sms_mark_read(state: &AppState, body: &[u8]) -> (u16, Value) {
     let parsed: Value = match serde_json::from_slice(body) {
         Ok(v) => v,
         Err(_) => return (400, json!({"ok": false, "error": "invalid JSON"})),
     };
+
+    let _guard = state.sms_archive.write_lock();
+    if let Ok(ids) = parse_ids(parsed.get("id")) {
+        if !ids.is_empty() {
+            let tag_str = json_i64(parsed.get("tag"))
+                .unwrap_or(0)
+                .to_string();
+            let u64_ids: Vec<u64> = ids.iter().filter_map(|&n| u64::try_from(n).ok()).collect();
+            let archive_matched = match state.sms_archive.set_tag_for_ids(&u64_ids, &tag_str) {
+                Ok(matched) => matched,
+                Err(e) => {
+                    eprintln!("[sms-archive] mark_read failed: {e}");
+                    Vec::new()
+                }
+            };
+            if let Ok(fw_ids) = db_filter_existing(&ids) {
+                if fw_ids.is_empty() && !archive_matched.is_empty() {
+                    return (
+                        200,
+                        json!({"ok": true, "data": {"result": "success"}, "updated_via": "archive"}),
+                    );
+                }
+                if !fw_ids.is_empty() && fw_ids.len() < ids.len() {
+                    let mut fw_req = parsed.clone();
+                    fw_req["id"] = json!(join_ids(&fw_ids));
+                    return match ubus::call("zwrt_wms", "zwrt_wms_modify_tag", Some(&fw_req.to_string())) {
+                        Ok(data) => (200, json!({"ok": true, "data": data})),
+                        Err(e) => (503, json!({"ok": false, "error": e})),
+                    };
+                }
+            }
+        }
+    }
+
     match ubus::call("zwrt_wms", "zwrt_wms_modify_tag", Some(&parsed.to_string())) {
         Ok(data) => (200, json!({"ok": true, "data": data})),
         Err(e) => (503, json!({"ok": false, "error": e})),

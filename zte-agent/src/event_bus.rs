@@ -11,9 +11,11 @@ const IGNORED_EVENTS: &[&str] = &["zwrt_deviceui_event.touchstatus"];
 /// delivered in-process only: never asked of `ubus listen`, and skipped if it shows them anyway.
 pub const AGENT_EVENT_PREFIX: &str = "zte_agent.";
 
+const SUBSCRIBER_QUEUE_CAPACITY: usize = 256;
+
 struct Subscriber {
     event: String,
-    tx: mpsc::Sender<Value>,
+    tx: mpsc::SyncSender<Value>,
 }
 
 pub struct EventBus {
@@ -36,7 +38,7 @@ impl EventBus {
     /// Several event types can wake one consumer without adding concurrent
     /// writers to a stateful collector.
     pub fn subscribe_many(&self, event_names: &[&str]) -> mpsc::Receiver<Value> {
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(SUBSCRIBER_QUEUE_CAPACITY);
         let mut subs = self.subscribers.lock().unwrap();
         for event in event_names {
             subs.push(Subscriber { event: event.to_string(), tx: tx.clone() });
@@ -129,15 +131,20 @@ impl EventBus {
     }
 
     fn dispatch(&self, event_name: &str, payload: &Value) {
-        let subs = self.subscribers.lock().unwrap();
-        for sub in subs.iter() {
-            if sub.event == event_name {
-                // The channel is unbounded, so send() never blocks; it only
-                // fails once the receiver has been dropped, in which case the
-                // event is simply not delivered to that subscriber.
-                let _ = sub.tx.send(payload.clone());
+        let mut subs = self.subscribers.lock().unwrap();
+        subs.retain(|sub| {
+            if sub.event != event_name {
+                return true;
             }
-        }
+            match sub.tx.try_send(payload.clone()) {
+                Ok(()) => true,
+                Err(mpsc::TrySendError::Full(_)) => {
+                    eprintln!("[event_bus] dropped {event_name}: subscriber queue full");
+                    true
+                }
+                Err(mpsc::TrySendError::Disconnected(_)) => false,
+            }
+        });
     }
 }
 
@@ -174,10 +181,11 @@ fn spawn_ubus_listen(patterns: &[String]) -> Result<Child, String> {
         .map_err(|e| format!("spawn ubus listen: {e}"))
 }
 
-/// Ask the kernel to SIGTERM the child when the thread that spawned it
+/// Ask the kernel to SIGKILL the child when the thread that spawned it
 /// dies. The event-bus thread lives for the whole process, so this makes
-/// `ubus listen` die together with the agent instead of lingering as an
-/// orphan after a `killall zte-agent`.
+/// `ubus listen` die immediately with the agent instead of lingering as an
+/// orphan after a `kill -9` or OOM kill (ubus ignores/delays SIGTERM when
+/// blocked on libubox).
 #[cfg(target_os = "linux")]
 fn die_with_parent(cmd: &mut Command) {
     use std::os::unix::process::CommandExt;
@@ -188,7 +196,7 @@ fn die_with_parent(cmd: &mut Command) {
     // locks or heap allocations.
     unsafe {
         cmd.pre_exec(move || {
-            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM as libc::c_ulong);
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL as libc::c_ulong);
             // Close the fork -> prctl race: if the parent already went away
             // the death signal will never arrive, so bail out here.
             if libc::getppid() as u32 != parent {

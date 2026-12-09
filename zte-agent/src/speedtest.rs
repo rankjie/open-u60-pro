@@ -389,6 +389,17 @@ pub fn start(state: &AppState, body: &[u8]) -> (u16, Value) {
         }
     };
 
+    // Atomically claim running=true BEFORE resetting shared progress so a
+    // concurrent POST cannot overwrite an in-progress speedtest's state.
+    if state
+        .speedtest
+        .running
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::Relaxed)
+        .is_err()
+    {
+        return (409, json!({"ok": false, "error": "test already running"}));
+    }
+
     // Reset state
     state.speedtest.cancel.store(false, Ordering::Relaxed);
     {
@@ -406,11 +417,6 @@ pub fn start(state: &AppState, body: &[u8]) -> (u16, Value) {
             server: format!("{} ({})", server.sponsor, server.name),
             error: None,
         };
-    }
-
-    // Atomically set running=true; if already true, another test is in progress
-    if state.speedtest.running.compare_exchange(false, true, Ordering::SeqCst, Ordering::Relaxed).is_err() {
-        return (409, json!({"ok": false, "error": "test already running"}));
     }
 
     let progress = Arc::clone(&state.speedtest.progress);

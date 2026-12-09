@@ -233,9 +233,9 @@ impl Worker {
         );
     }
     async fn send(&self, value: Value) -> Result<(), String> {
-        self.signals
-            .send(value)
+        tokio::time::timeout(Duration::from_secs(5), self.signals.send(value))
             .await
+            .map_err(|_| "network_worker_stalled".to_string())?
             .map_err(|_| "network_worker_stopped".into())
     }
     fn mark(&self, step: &str) {
@@ -460,9 +460,16 @@ impl Worker {
                         // While ringing, a phone prepares audio so that answering only picks up.
                         let phone = value["phoneId"].as_str().and_then(|id| Uuid::parse_str(id).ok());
                         if let Some(phone) = phone.filter(|_| call.state == "ringing") {
-                            // Every ringing phone keeps its own, so whichever answers only picks up.
+                            // Every ringing phone keeps its own (capped at 4), so whichever answers only picks up.
                             self.mark("media prepared for a ringing phone");
                             if let Some(media) = self.prepared.remove(&phone) { media.close().await; }
+                            if self.prepared.len() >= 4 {
+                                if let Some(&oldest) = self.prepared.keys().next() {
+                                    if let Some(evicted) = self.prepared.remove(&oldest) {
+                                        evicted.close().await;
+                                    }
+                                }
+                            }
                             match self.offer_media(call.id, Some(phone)).await {
                                 Ok(media) => { self.prepared.insert(phone, media); }
                                 Err(error) => eprintln!("[remote-calling] prepared media failed: {error}"),
@@ -498,7 +505,9 @@ impl Worker {
                 }
             }
             "pong" => {}
-            _ => return Err("unknown_server_message".into()),
+            other => {
+                eprintln!("[remote-calling] ignoring unknown server message type: {other}");
+            }
         }
         Ok(())
     }
@@ -1241,7 +1250,14 @@ async fn connection(
             loop {
                 tokio::select! {
                     input = read.next() => match input {
-                        Some(Ok(Message::Text(text))) => { last_read = Instant::now(); let value = serde_json::from_str(&text).map_err(|_| "invalid_server_message")?; incoming.send(Network::Message(value)).await.map_err(|_| "worker_stopped")?; },
+                        Some(Ok(Message::Text(text))) => {
+                            last_read = Instant::now();
+                            let value = serde_json::from_str(&text).map_err(|_| "invalid_server_message")?;
+                            tokio::time::timeout(Duration::from_secs(5), incoming.send(Network::Message(value)))
+                                .await
+                                .map_err(|_| "worker_stalled")?
+                                .map_err(|_| "worker_stopped")?;
+                        },
                         Some(Ok(Message::Ping(bytes))) => { last_read = Instant::now(); tokio::time::timeout(Duration::from_secs(5), write.send(Message::Pong(bytes))).await.map_err(|_| "signaling_send_timeout")?.map_err(|_| "signaling_send_failed")?; },
                         Some(Ok(Message::Pong(_))) => { last_read = Instant::now(); },
                         _ => return Err("signaling_disconnected"),

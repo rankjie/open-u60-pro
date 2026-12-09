@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use tiny_http::Method;
 use uuid::Uuid;
 
-use crate::remote_calling::storage::{private_read, private_write};
+use crate::remote_calling::storage::{private_read_limit, private_write_limit};
 
 const ROOT: &str = "/data/openu60-mms";
 const MAX_RECORDS: usize = 200;
@@ -29,6 +29,14 @@ const CHUNK: usize = 49152;
 /// The firmware's SMS-database content for an MMS notification ("multimedia_information").
 const PLACEHOLDER_CONTENT: &str = "006D0075006C00740069006D0065006400690061005F0069006E0066006F0072006D006100740069006F006E";
 const MAX_MESSAGE_BYTES: u64 = 2 * 1048576;
+const MAX_INDEX_BYTES: usize = 4 * 1048576;
+
+struct DownloadingGuard(Arc<Mms>);
+impl Drop for DownloadingGuard {
+    fn drop(&mut self) {
+        self.0.downloading.store(false, Ordering::Release);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -99,7 +107,7 @@ impl Mms {
 
     fn load<'a>(&self, slot: &'a mut Option<Vec<Record>>) -> Result<&'a mut Vec<Record>, String> {
         if slot.is_none() {
-            let records = match private_read(&self.index()) {
+            let records = match private_read_limit(&self.index(), MAX_INDEX_BYTES) {
                 Ok(bytes) => serde_json::from_slice(&bytes).map_err(|_| "mms_index_corrupt")?,
                 Err(_) if !self.index().exists() => Vec::new(),
                 Err(e) => return Err(e),
@@ -110,7 +118,8 @@ impl Mms {
     }
 
     fn save(&self, records: &[Record]) -> Result<(), String> {
-        private_write(&self.index(), &serde_json::to_vec(records).map_err(|_| "mms_index_encode")?)
+        let encoded = serde_json::to_vec(records).map_err(|_| "mms_index_encode")?;
+        private_write_limit(&self.index(), &encoded, MAX_INDEX_BYTES)
     }
 
     /// Starts capturing notifications and settles anything a previous process left mid-download.
@@ -246,6 +255,36 @@ impl Mms {
         Ok(())
     }
 
+    /// Look up the live MMS status for an archived placeholder row using its sender and
+    /// `YY,MM,DD,HH,MM,SS,TZ` timestamp (zero SQLite I/O).
+    pub fn lookup_placeholder(&self, number: &str, date: &str) -> Value {
+        let parts: Vec<&str> = date.split(',').collect();
+        if parts.len() != 7 {
+            return json!({"status": "unavailable"});
+        }
+        let mut timestamp = [0i32; 7];
+        for (slot, field) in timestamp.iter_mut().zip(parts.iter()) {
+            let Ok(v) = field.trim().trim_start_matches('+').parse::<i32>() else {
+                return json!({"status": "unavailable"});
+            };
+            *slot = v;
+        }
+        let digits = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>();
+        let b = digits(number);
+        let mut slot = self.records.lock().unwrap();
+        let Ok(records) = self.load(&mut slot) else {
+            return json!({"status": "unavailable"});
+        };
+        let found = records.iter().rev().find(|r| {
+            let a = digits(&r.sender);
+            r.timestamp == timestamp && !a.is_empty() && !b.is_empty() && (a.ends_with(&b) || b.ends_with(&a))
+        });
+        match found {
+            Some(record) => record.view(),
+            None => json!({"status": "unavailable"}),
+        }
+    }
+
     fn get(&self, id: Uuid) -> Result<Record, (u16, String)> {
         let mut slot = self.records.lock().unwrap();
         let records = self.load(&mut slot).map_err(|e| (503, e))?;
@@ -284,15 +323,16 @@ impl Mms {
         if self.downloading.swap(true, Ordering::AcqRel) {
             return Err((409, "mms_download_busy".into()));
         }
+        let guard = DownloadingGuard(Arc::clone(self));
         if let Err(e) = self.update(id, |r| {
             r.status = "downloading".into();
             r.error = None;
         }) {
-            self.downloading.store(false, Ordering::Release);
             return Err((503, e));
         }
         let mms = Arc::clone(self);
         crate::system::spawn_named("mms-download", move || {
+            let _guard = guard;
             let result = mms.download(&record, &carrier, roaming != pdn::Roaming::Home);
             let outcome = mms.update(id, |r| match result {
                 Ok(parts) => {
@@ -308,7 +348,6 @@ impl Mms {
             if let Err(e) = outcome {
                 eprintln!("[mms] {e}");
             }
-            mms.downloading.store(false, Ordering::Release);
         });
         Ok(json!({"ok":true,"data":{"status":"downloading"}}))
     }
@@ -324,7 +363,7 @@ impl Mms {
         drop(session);
         let mut parts = Vec::new();
         for (index, part) in retrieved.parts.into_iter().enumerate() {
-            private_write(&self.part_path(record.id, index), &part.data)?;
+            private_write_limit(&self.part_path(record.id, index), &part.data, MAX_MESSAGE_BYTES as usize)?;
             let text = (part.content_type == "text/plain").then(|| pdu::decode_text(&part.data, part.charset));
             parts.push(PartMeta { content_type: part.content_type, name: part.name, size: part.data.len() as u64, text });
         }
