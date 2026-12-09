@@ -1,3 +1,4 @@
+import AudioToolbox
 import SwiftUI
 
 enum CallDestination: Hashable { case history }
@@ -17,6 +18,8 @@ struct RemoteCallingView: View {
     @State private var showKeypad = false
     @State private var showContacts = false
     @State private var enteredTones = ""
+    @State private var pendingTones = ""
+    @State private var dtmfTask: Task<Void, Never>?
     @State private var inputError: String?
     private enum Field: Hashable { case invitation, pairingCode }
     @FocusState private var focusedField: Field?
@@ -97,7 +100,13 @@ struct RemoteCallingView: View {
         .onChange(of: manager.call?.id) { _, _ in
             showKeypad = false
             enteredTones = ""
+            cancelDTMFQueue()
             focusedField = nil
+        }
+        .onChange(of: manager.call?.state) { _, state in
+            if state == nil || state == .ended {
+                cancelDTMFQueue()
+            }
         }
         .onChange(of: manager.callPresentationRequest, initial: true) { _, request in
             guard let request, request.callID == manager.call?.callId else { return }
@@ -293,10 +302,7 @@ struct RemoteCallingView: View {
             if call.state != .ended {
                 if showKeypad {
                     DialPadView(keySize: keySize) { digit in
-                        perform {
-                            try await manager.dtmf(digit)
-                            enteredTones.append(digit)
-                        }
+                        enqueueDTMF(digit)
                     }
                     Button("Hide keypad") { showKeypad = false; enteredTones = "" }
                         .font(.subheadline)
@@ -463,7 +469,58 @@ struct RemoteCallingView: View {
         .confirmationDialog("Forget pairing on this iPhone?", isPresented: $confirmForget) {
             Button("Forget pairing", role: .destructive) { perform { try await manager.forgetPairing() } }
         }
-        .onDisappear { focusedField = nil }
+        .onDisappear {
+            cancelDTMFQueue()
+            focusedField = nil
+        }
+    }
+    private func cancelDTMFQueue() {
+        dtmfTask?.cancel()
+        dtmfTask = nil
+        pendingTones = ""
+    }
+    /// Non-blocking, ordered DTMF sender: rapid taps update the display and play local keypad
+    /// tones immediately while coalescing queued digits into sequential AT+VTS batches.
+    private func enqueueDTMF(_ digit: String) {
+        guard let call = manager.call, call.state == .active else { return }
+        enteredTones.append(digit)
+        Self.playDTMFFeedback(digit)
+        pendingTones.append(digit)
+        guard dtmfTask == nil else { return }
+        let callID = call.callId
+        dtmfTask = Task { @MainActor in
+            defer { dtmfTask = nil }
+            while !pendingTones.isEmpty, !Task.isCancelled,
+                  manager.call?.callId == callID, manager.call?.state == .active {
+                let batch = String(pendingTones.prefix(32))
+                pendingTones.removeFirst(batch.count)
+                do {
+                    try await manager.dtmf(batch)
+                } catch {
+                    pendingTones.removeAll()
+                    manager.present(error)
+                    break
+                }
+            }
+        }
+    }
+    private static func playDTMFFeedback(_ digit: String) {
+        let soundID: SystemSoundID? = switch digit {
+        case "0": 1200
+        case "1": 1201
+        case "2": 1202
+        case "3": 1203
+        case "4": 1204
+        case "5": 1205
+        case "6": 1206
+        case "7": 1207
+        case "8": 1208
+        case "9": 1209
+        case "*": 1210
+        case "#": 1211
+        default: nil
+        }
+        if let soundID { AudioServicesPlaySystemSound(soundID) }
     }
     private func perform(_ action: @escaping () async throws -> Void) {
         guard !busy else { return }

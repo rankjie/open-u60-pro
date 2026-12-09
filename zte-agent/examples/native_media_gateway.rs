@@ -5,6 +5,9 @@ mod cellular_line;
 #[path = "../src/remote_calling/audio.rs"]
 mod audio;
 #[allow(dead_code)]
+#[path = "../src/remote_calling/audio_pipeline.rs"]
+mod audio_pipeline;
+#[allow(dead_code)]
 #[path = "../src/remote_calling/codec.rs"]
 mod codec;
 #[allow(dead_code)]
@@ -31,7 +34,6 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
 use uuid::Uuid;
-use webrtc::media::Sample;
 
 #[tokio::main]
 async fn main() {
@@ -75,6 +77,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let deadline = tokio::time::sleep(Duration::from_secs(20));
     tokio::pin!(deadline);
     let mut sent = 0u64;
+    let mut encoder: Option<audio_pipeline::DownlinkEncoder> = None;
+    let pcm_frame = [1000i16; audio_pipeline::FRAME_SAMPLES];
     let result = loop {
         tokio::select! {
             _=&mut deadline=>break Err("native_media_timeout"),
@@ -87,7 +91,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     Some("signal")=>{if value["callId"].as_str()!=Some(id.to_string().as_str()) {break Err("wrong_call_identity");} peer.signal(&value).await?;},
                     Some("probe_done")=>{
                         if value["connected"]!=true || value["received"].as_u64().unwrap_or(0)==0 || sent==0 {break Err("native_media_not_delivered");}
-                        println!("Real Google WebRTC interop passed: synthetic packets sent={}, native received={}, peer received={}",sent,value["received"],received.load(Ordering::Relaxed));
+                        let negotiated = track.negotiated_codec().map(audio_pipeline::AudioCodecKind::name).unwrap_or("unknown");
+                        println!("Real Google WebRTC interop passed (codec={}): synthetic packets sent={}, native received={}, peer received={}",negotiated,sent,value["received"],received.load(Ordering::Relaxed));
                         break Ok(());
                     },
                     Some("probe_error")=>break Err("native_client_rejected_media"),
@@ -95,7 +100,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                 }
             },
             _=audio.tick()=>if peer.is_connected() {
-                track.write_sample(&Sample {data:vec![codec::encode(1000);160].into(),duration:Duration::from_millis(20),..Default::default()}).await?;sent+=1;
+                track.write_pcm(&pcm_frame, &mut encoder).await?;sent+=1;
             },
             _=stats.tick()=>{write.send(Message::Text(json!({"type":"probe_stats","sent":sent}).to_string().into())).await?;},
         }

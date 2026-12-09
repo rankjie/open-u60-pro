@@ -30,6 +30,7 @@ final class CallingMedia: NSObject, CallingMediaConnection {
     private let factory = RTCPeerConnectionFactory.openU60Shared
     private var connection: RTCPeerConnection?
     private var audioTrack: RTCAudioTrack?
+    private var audioSender: RTCRtpSender?
     private var pendingCandidates: [CallingICECandidate] = []
     let callId: UUID
     let send: (String, [String: Any]) -> Void
@@ -50,24 +51,55 @@ final class CallingMedia: NSObject, CallingMediaConnection {
         }
         connection = peer
         let source = factory.audioSource(with: RTCMediaConstraints(mandatoryConstraints: nil,
-            optionalConstraints: ["googEchoCancellation": "true", "googNoiseSuppression": "true", "googAutoGainControl": "true"]))
+            optionalConstraints: [
+                "googEchoCancellation": "true",
+                "googNoiseSuppression": "true",
+                "googAutoGainControl": "true",
+                "googHighpassFilter": "true",
+                "googTypingNoiseDetection": "true"
+            ]))
         let track = factory.audioTrack(with: source, trackId: "microphone")
         track.isEnabled = !muted
         audioTrack = track
-        peer.add(track, streamIds: [callId.uuidString.lowercased()])
+        if let sender = peer.add(track, streamIds: [callId.uuidString.lowercased()]) {
+            audioSender = sender
+            Self.applyVoicePriority(to: sender)
+        }
     }
 
-    /// Live call audio: the jitter buffer holds at most 25 packets (500 ms) and catches up
-    /// quickly, so a burst from the router after a network or CPU stall is played or dropped
-    /// at once instead of becoming delay for the rest of the call (WebRTC allows 4 s).
+    /// Mark outbound voice RTP with high network priority (DSCP EF / Wi-Fi WMM AC_VO) and keep
+    /// deterministic 20 ms packetization matching the router's modem audio cadence.
+    private static func applyVoicePriority(to sender: RTCRtpSender) {
+        let params = sender.parameters
+        guard !params.encodings.isEmpty else { return }
+        for encoding in params.encodings {
+            encoding.networkPriority = .high
+            encoding.adaptiveAudioPacketTime = false
+        }
+        sender.parameters = params
+    }
+
+    /// Low-latency live call audio configuration:
+    /// - Caps the jitter buffer at 15 packets (300 ms) with fast acceleration so bursts never turn
+    ///   into lingering delay.
+    /// - Enables DSCP QoS, max-bundle + required RTCP-mux, pre-gathered ICE pool, 25 ms ICE checks,
+    ///   and presumed-writable TURN pairs to trim connection setup latency.
     static func configuration(servers: [CallingICEServer], relayOnly: Bool) -> RTCConfiguration {
         let config = RTCConfiguration()
         config.sdpSemantics = .unifiedPlan
         config.continualGatheringPolicy = .gatherContinually
         config.iceTransportPolicy = relayOnly ? .relay : .all
         config.iceServers = servers.map { RTCIceServer(urlStrings: $0.urls, username: $0.username ?? "", credential: $0.credential ?? "") }
-        config.audioJitterBufferMaxPackets = 25
+        config.enableDscp = true
+        config.bundlePolicy = .maxBundle
+        config.rtcpMuxPolicy = .require
+        config.shouldPruneTurnPorts = true
+        config.shouldPresumeWritableWhenFullyRelayed = true
+        config.iceCandidatePoolSize = 2
+        config.iceCheckMinInterval = NSNumber(value: 25)
+        config.audioJitterBufferMaxPackets = 15
         config.audioJitterBufferFastAccelerate = true
+        config.rtcpAudioReportIntervalMs = 2000
         return config
     }
 
@@ -92,6 +124,7 @@ final class CallingMedia: NSObject, CallingMediaConnection {
                 if let error { continuation.resume(throwing: error) } else { continuation.resume() }
             }
         }
+        if let audioSender { Self.applyVoicePriority(to: audioSender) }
         return description.sdp
     }
     func add(_ value: CallingICECandidate) async throws {
@@ -128,6 +161,18 @@ final class CallingMedia: NSObject, CallingMediaConnection {
             }
         }
     }
+    func negotiatedInboundCodec() async throws -> String {
+        guard let connection else { throw CallingError.media("peer_closed") }
+        return await withCheckedContinuation { continuation in
+            connection.statistics { report in
+                let inbound = report.statistics.values.first { $0.type == "inbound-rtp" }
+                let codecID = inbound?.values["codecId"] as? String
+                let codec = codecID.flatMap { report.statistics[$0] }
+                let mime = codec?.values["mimeType"] as? String ?? "unknown"
+                continuation.resume(returning: mime)
+            }
+        }
+    }
     func mute(_ muted: Bool) { audioTrack?.isEnabled = !muted }
     func close() {
         audioTrack?.isEnabled = false
@@ -135,6 +180,7 @@ final class CallingMedia: NSObject, CallingMediaConnection {
         connection?.close()
         connection = nil
         audioTrack = nil
+        audioSender = nil
         pendingCandidates.removeAll()
     }
 }

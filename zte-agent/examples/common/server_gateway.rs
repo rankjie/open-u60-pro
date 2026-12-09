@@ -1,4 +1,4 @@
-use crate::{codec, media, storage};
+use crate::{audio_pipeline, media, storage};
 use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -17,7 +17,7 @@ use tokio_tungstenite::{
     tungstenite::{client::IntoClientRequest, http::HeaderValue, Message},
 };
 use uuid::Uuid;
-use webrtc::{ice_transport::ice_server::RTCIceServer, media::Sample};
+use webrtc::ice_transport::ice_server::RTCIceServer;
 
 async fn transport_summary(peer: &media::Media) {
     if let Some(pair) = peer
@@ -71,7 +71,7 @@ async fn peer(
         let counter = rx.clone();
         Box::pin(async move {
             while let Ok((packet, _)) = track.read_rtp().await {
-                if packet.header.payload_type == 0 && !packet.payload.is_empty() {
+                if matches!(packet.header.payload_type, 0 | 111) && !packet.payload.is_empty() {
                     counter.fetch_add(1, Ordering::Relaxed);
                 }
             }
@@ -115,6 +115,7 @@ pub async fn run(file: &Path) -> Result<(), Box<dyn std::error::Error>> {
     let mut media: Option<media::Media> = None;
     let mut pending: Option<Value> = None;
     let mut phase = 0f64;
+    let mut encoder: Option<audio_pipeline::DownlinkEncoder> = None;
     let mut audio = tokio::time::interval(Duration::from_millis(20));
     let mut ping = tokio::time::interval(Duration::from_secs(10));
     let deadline = tokio::time::sleep(Duration::from_secs(600));
@@ -158,8 +159,12 @@ pub async fn run(file: &Path) -> Result<(), Box<dyn std::error::Error>> {
             _=ping.tick()=>{write.send(Message::Text(json!({"type":"ping"}).to_string().into())).await?;},
             _=audio.tick()=>if let Some(p)=&media {if p.is_connected() {
                 if let Some(value)=pending.take(){write.send(Message::Text(json!({"type":"result","requestId":value["requestId"],"callId":value["callId"],"ok":true}).to_string().into())).await?;let c=current.as_mut().ok_or("missing_current_call")?;write.send(Message::Text(event(c,"active")?.to_string().into())).await?;println!("CallKit answer negotiated real DTLS-SRTP");}
-                let samples=(0..160).map(|_|{let value=(phase.sin()*1200.0) as i16;phase=(phase+std::f64::consts::TAU*440.0/8000.0)%std::f64::consts::TAU;codec::encode(value)}).collect::<Vec<_>>();
-                p.audio_track().write_sample(&Sample{data:samples.into(),duration:Duration::from_millis(20),..Default::default()}).await?;sent+=1;
+                let pcm: [i16; audio_pipeline::FRAME_SAMPLES] = std::array::from_fn(|_| {
+                    let value = (phase.sin() * 1200.0) as i16;
+                    phase = (phase + std::f64::consts::TAU * 440.0 / 8000.0) % std::f64::consts::TAU;
+                    value
+                });
+                p.audio_track().write_pcm(&pcm, &mut encoder).await?;sent+=1;
             }},
         }
     }

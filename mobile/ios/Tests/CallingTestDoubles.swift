@@ -15,6 +15,10 @@ final class TestAnswerAction: CXAnswerCallAction {
     private(set) var fulfilled = false
     override func fulfill() { fulfilled = true; super.fulfill() }
 }
+final class TestStartAction: CXStartCallAction {
+    private(set) var fulfilled = false
+    override func fulfill() { fulfilled = true; super.fulfill() }
+}
 final class TestDTMFAction: CXPlayDTMFCallAction {
     private(set) var fulfilled = false
     override func fulfill() { fulfilled = true; super.fulfill() }
@@ -23,12 +27,17 @@ final class TestDTMFAction: CXPlayDTMFCallAction {
 @MainActor final class TestProvider: CXProvider {
     var endedCalls: [UUID] = []
     var endedReasons: [UUID: CXCallEndedReason] = [:]
+    var updates: [UUID: CXCallUpdate] = [:]
     init() { super.init(configuration: CXProviderConfiguration()) }
+    override func reportCall(with UUID: UUID, updated update: CXCallUpdate) {
+        updates[UUID] = update
+    }
     override func reportCall(with UUID: UUID, endedAt dateEnded: Date?, reason endedReason: CXCallEndedReason) {
         endedCalls.append(UUID)
         endedReasons[UUID] = endedReason
     }
     override func reportNewIncomingCall(with UUID: UUID, update: CXCallUpdate, completion: @escaping (Error?) -> Void) { completion(nil) }
+    override func reportOutgoingCall(with UUID: UUID, startedConnectingAt dateStartedConnecting: Date?) {}
     override func reportOutgoingCall(with UUID: UUID, connectedAt dateConnected: Date?) {}
 }
 

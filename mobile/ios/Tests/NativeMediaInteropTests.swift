@@ -23,7 +23,13 @@ import WebRTC
             if value["type"] as? String == "probe_stats" {
                 if connected,let media {
                     let counts=try await media.packetCounts()
-                    if counts.received>0 {try await send(["type":"probe_done","connected":true,"received":counts.received]);print("Real iOS Google WebRTC received synthetic G.711 packets:",counts.received);return}
+                    if counts.received>0 {
+                        let codec=try await media.negotiatedInboundCodec()
+                        precondition(codec.lowercased()=="audio/opus","expected Opus negotiation, got \(codec)")
+                        try await send(["type":"probe_done","connected":true,"received":counts.received])
+                        print("Real iOS Google WebRTC received synthetic \(codec) packets:",counts.received)
+                        return
+                    }
                 }
                 continue
             }
@@ -49,7 +55,19 @@ import WebRTC
         RTCSetMinDebugLogLevel(.none)
         // Call audio never queues seconds behind a burst: WebRTC's default allows 200 packets.
         let config=CallingMedia.configuration(servers:[],relayOnly:true)
-        precondition(config.audioJitterBufferMaxPackets==25 && config.audioJitterBufferFastAccelerate && config.iceTransportPolicy == .relay)
+        precondition(
+            config.audioJitterBufferMaxPackets==15
+            && config.audioJitterBufferFastAccelerate
+            && config.enableDscp
+            && config.bundlePolicy == .maxBundle
+            && config.rtcpMuxPolicy == .require
+            && config.shouldPruneTurnPorts
+            && config.shouldPresumeWritableWhenFullyRelayed
+            && config.iceCandidatePoolSize == 2
+            && config.iceCheckMinInterval == 25
+            && config.rtcpAudioReportIntervalMs == 2000
+            && config.iceTransportPolicy == .relay
+        )
         let client=NativeMediaInterop()
         do {try await client.run()} catch {
             // Never print SDP, ICE credentials, candidate strings, or SDK error descriptions.

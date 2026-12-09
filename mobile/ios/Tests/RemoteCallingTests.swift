@@ -313,6 +313,18 @@ import WebRTC
             expect(!f.manager.isConnected, "a rejected pairing cannot appear connected")
             f.manager.disconnect()
         }
+        do {
+            // Outgoing calls must advertise DTMF support so CallKit enables the lock-screen keypad.
+            let f = Fixture(); let id = UUID()
+            var outgoing = f.snapshot(id, state: "dialing", sequence: 1)
+            outgoing["direction"] = "outgoing"
+            try await f.connect(calls: [outgoing])
+            let action = TestStartAction(call: id, handle: CXHandle(type: .phoneNumber, value: "10086"))
+            f.manager.provider(f.provider, perform: action)
+            try await wait { action.fulfilled }
+            expect(f.provider.updates[id]?.supportsDTMF == true, "outgoing calls must report supportsDTMF to CallKit")
+            f.manager.disconnect()
+        }
         for message in failures { print("FAIL:",message) }
         if !failures.isEmpty { exit(1) }
         print("Remote calling lifecycle checks passed")

@@ -17,18 +17,31 @@
  * The inherited socket is private to this child and never carries IP traffic. */
 static int audio_fd = -1;
 static pthread_rwlock_t lifecycle = PTHREAD_RWLOCK_INITIALIZER;
-enum { MAX_PCM = 8192, HEADER = 8, KEEP = 4 };
+enum { MAX_PCM = 8192, HEADER = 8, KEEP = 3 };
 /* Phone audio waiting for the modem. The helper takes one frame per 20 ms, so frames queued
- * beyond KEEP (80 ms) are late audio: the oldest are dropped instead of delaying the call. */
+ * beyond KEEP (60 ms) are late audio: the oldest are dropped instead of delaying the call. */
 static pthread_mutex_t held_lock = PTHREAD_MUTEX_INITIALIZER;
 static unsigned char held[KEEP][MAX_PCM];
 static int held_first, held_count;
 
 static int packet(int fd, unsigned char kind, const void *data, unsigned int size) {
     if (size > MAX_PCM) return -EMSGSIZE;
-    unsigned char bytes[HEADER + MAX_PCM] = {'O', 'U', '6', '0', kind, 0, size & 255, size >> 8};
+    unsigned char bytes[HEADER + MAX_PCM];
+    bytes[0] = 'O';
+    bytes[1] = 'U';
+    bytes[2] = '6';
+    bytes[3] = '0';
+    bytes[4] = kind;
+    bytes[5] = 0;
+    bytes[6] = (unsigned char)(size & 255);
+    bytes[7] = (unsigned char)(size >> 8);
     if (size) memcpy(bytes + HEADER, data, size);
-    ssize_t count = send(fd, bytes, HEADER + size, 0);
+#ifdef MSG_NOSIGNAL
+    int flags = MSG_NOSIGNAL;
+#else
+    int flags = 0;
+#endif
+    ssize_t count = send(fd, bytes, HEADER + size, flags);
     return count == (ssize_t)(HEADER + size) ? (int)size : -(count < 0 ? errno : EIO);
 }
 

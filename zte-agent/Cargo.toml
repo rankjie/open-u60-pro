@@ -28,3 +28,7 @@ hpke = { version = "=0.13.0", default-features = false, features = ["alloc", "p2
 hmac = "0.12"
 encoding_rs = "0.8"
 rusqlite = { version = "0.32", default-features = false, features = ["bundled"] }
+opus2 = { version = "0.4", features = ["bundled"] }
+async-trait = "0.1"
+bytes = "1"
+portable-atomic = "1"

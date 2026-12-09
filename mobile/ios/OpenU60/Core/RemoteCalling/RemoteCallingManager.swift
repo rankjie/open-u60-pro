@@ -119,6 +119,8 @@ final class RemoteCallingManager: NSObject {
     @ObservationIgnored private var pushToken: String?
     @ObservationIgnored private var pending: [UUID: CheckedContinuation<Void, Error>] = [:]
     @ObservationIgnored private var deadlines: [UUID: Task<Void, Never>] = [:]
+    @ObservationIgnored private var readyWaiters: [UUID: CheckedContinuation<Void, Error>] = [:]
+    @ObservationIgnored private var readyDeadlines: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var reported: Set<UUID> = []
     @ObservationIgnored private var ended: Set<UUID> = []
     @ObservationIgnored private var connectionGeneration = UUID()
@@ -512,6 +514,7 @@ final class RemoteCallingManager: NSObject {
                     if self.connectionGeneration == generation, !Task.isCancelled {
                         if (self.socket?.response as? HTTPURLResponse)?.statusCode == 401 {
                             self.pairingRejected = true
+                            self.finishReadyWaiters(.failure(CallingError.disconnected))
                             self.present(CallingError.server("pairing_revoked"))
                         } else { self.present(error) }
                     }
@@ -538,15 +541,41 @@ final class RemoteCallingManager: NSObject {
         heartbeat?.cancel(); heartbeat = nil
         socket?.cancel(with: .normalClosure, reason: nil); socket = nil
         isConnected = false; routerOnline = false
+        finishReadyWaiters(.failure(CallingError.disconnected))
         for id in Array(pending.keys) { complete(id, outcome: .failure(CallingError.disconnected)) }
     }
+    private func completeReadyWaiter(_ id: UUID, outcome: Result<Void, Error>) {
+        readyDeadlines.removeValue(forKey: id)?.cancel()
+        readyWaiters.removeValue(forKey: id)?.resume(with: outcome)
+    }
+    private func finishReadyWaiters(_ outcome: Result<Void, Error>) {
+        for (_, task) in readyDeadlines { task.cancel() }
+        readyDeadlines.removeAll()
+        let waiters = readyWaiters
+        readyWaiters.removeAll()
+        for (_, continuation) in waiters { continuation.resume(with: outcome) }
+    }
     private func ready() async throws {
-        guard credentials != nil else { throw CallingError.disconnected }
+        guard credentials != nil, !pairingRejected else { throw CallingError.disconnected }
         resumeSignaling()
-        let deadline = ContinuousClock.now.advanced(by: .seconds(15))
-        while !isConnected {
-            if ContinuousClock.now >= deadline { throw CallingError.disconnected }
-            try await Task.sleep(for: .milliseconds(100))
+        if isConnected { return }
+        let waiterID = UUID()
+        try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                if isConnected {
+                    continuation.resume()
+                    return
+                }
+                readyWaiters[waiterID] = continuation
+                readyDeadlines[waiterID] = Task { [weak self] in
+                    do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                    self?.completeReadyWaiter(waiterID, outcome: .failure(CallingError.disconnected))
+                }
+            }
+        } onCancel: {
+            Task { @MainActor [weak self] in
+                self?.completeReadyWaiter(waiterID, outcome: .failure(CancellationError()))
+            }
         }
     }
     private func send(_ value: [String: Any]) async throws {
@@ -807,6 +836,7 @@ final class RemoteCallingManager: NSObject {
             isConnected = true
             routerOnline = online
             errorMessage = nil
+            finishReadyWaiters(.success(()))
             heartbeat?.cancel()
             heartbeat = Task { [weak self] in
                 while !Task.isCancelled {
@@ -1039,7 +1069,12 @@ final class RemoteCallingManager: NSObject {
         let audio = RTCAudioSession.sharedInstance()
         audio.lockForConfiguration()
         defer { audio.unlockForConfiguration() }
-        try audio.setConfiguration(RTCAudioSessionConfiguration.webRTC())
+        let config = RTCAudioSessionConfiguration.webRTC()
+        // 10 ms hardware I/O buffer (vs 20 ms default) trims ~20 ms round-trip latency;
+        // 48 kHz matches iOS VoiceProcessingIO and Opus natively without resampling.
+        config.ioBufferDuration = 0.01
+        config.sampleRate = 48000
+        try audio.setConfiguration(config)
         // iOS silences vibration while the microphone records; the pickup vibration needs it.
         try AVAudioSession.sharedInstance().setAllowHapticsAndSystemSoundsDuringRecording(true)
     }
@@ -1101,6 +1136,14 @@ extension RemoteCallingManager: @preconcurrency CXProviderDelegate {
             do {
                 try configureAudioSession()
                 reported.insert(action.callUUID)
+                let update = CXCallUpdate()
+                update.remoteHandle = action.handle
+                update.hasVideo = false
+                update.supportsDTMF = true
+                update.supportsHolding = false
+                update.supportsGrouping = false
+                update.supportsUngrouping = false
+                provider.reportCall(with: action.callUUID, updated: update)
                 provider.reportOutgoingCall(with: action.callUUID, startedConnectingAt: Date())
                 try await command("dial", callId: action.callUUID, number: action.handle.value)
                 guard call?.callId == action.callUUID, !ended.contains(action.callUUID) else { action.fail(); return }

@@ -183,8 +183,12 @@ impl Worker {
                     change.map_err(|_| "wake_recovery_channel_closed")?;
                     self.next_poll = Instant::now();
                     self.next_sms = Instant::now();
+                    self.wake.notify_one();
                 },
-                _ = self.state.sms_notifications.changed.notified() => self.next_sms = Instant::now(),
+                _ = self.state.sms_notifications.changed.notified() => {
+                    self.next_sms = Instant::now();
+                    self.wake.notify_one();
+                },
                 message = incoming.recv() => match message.ok_or("network_worker_stopped")? {
                     Network::Offline(error) => { self.connected = false; self.close_peers().await; self.status(Some(error)); },
                     Network::Message(value) => self.message(value).await?,
@@ -211,7 +215,11 @@ impl Worker {
                             eprintln!("[remote-calling] prepared media failed: {error}");
                             if let Some(media) = self.media.take() { media.close().await; }
                         } else {
-                            if self.journal.call().is_some() { self.cleanup = Some(error); } self.status(Some(error));
+                            if self.journal.call().is_some() {
+                                self.cleanup = Some(error);
+                                self.wake.notify_one();
+                            }
+                            self.status(Some(error));
                         }
                     }
                 },
@@ -386,6 +394,7 @@ impl Worker {
                     })
                 }) {
                     self.cleanup = Some("server_session_ended");
+                    self.wake.notify_one();
                 }
                 self.paired = value["paired"].as_bool().ok_or("invalid_pairing_state")?;
                 for event in self.journal.events() {
@@ -430,6 +439,7 @@ impl Worker {
                             self.completed(&command, Err("command_queue_full")).await?;
                         } else {
                             self.queue.push_back(command);
+                            self.wake.notify_one();
                         }
                     }
                 }
@@ -442,6 +452,7 @@ impl Worker {
                 }) {
                     if let Err(error) = media.signal(&value).await {
                         self.cleanup = Some(error);
+                        self.wake.notify_one();
                         self.status(Some(error));
                     }
                 } else if let Some(phone) = phone.filter(|phone| {
@@ -476,6 +487,7 @@ impl Worker {
                             }
                         } else if self.new_media(call.id, phone).await.is_err() {
                             self.cleanup = Some("media_prepare_failed");
+                            self.wake.notify_one();
                         } else if call.media_ready {
                             self.event(&call.state, false, None).await?;
                         }
@@ -535,6 +547,7 @@ impl Worker {
         }
         if self.journal.call().is_some_and(|call| call.id == id) {
             self.cleanup = Some(reason);
+            self.wake.notify_one();
         }
         Ok(())
     }
@@ -614,6 +627,7 @@ impl Worker {
                         .is_some_and(|call| call.id == command.call_id)
                 {
                     self.cleanup = Some("operation_expired");
+                    self.wake.notify_one();
                 }
                 self.completed(&command, Err("operation_expired")).await?;
                 return Ok(());
@@ -648,6 +662,7 @@ impl Worker {
                             }
                             Err(_) => {
                                 self.cleanup = Some("media_prepare_failed");
+                                self.wake.notify_one();
                                 Err("media_prepare_failed")
                             }
                         }
@@ -675,9 +690,13 @@ impl Worker {
                             self.completed(&command, Err("media_prepare_failed"))
                                 .await?;
                             self.cleanup = Some("media_prepare_failed");
+                            self.wake.notify_one();
                             return Ok(());
                         }
                         self.waiting = Some((command.clone(), Instant::now()));
+                        if self.media.as_ref().is_some_and(Media::is_connected) {
+                            self.wake.notify_one();
+                        }
                         Ok(false)
                     }
                 }
@@ -687,6 +706,7 @@ impl Worker {
                     } else {
                         self.cleanup = Some("local_hangup");
                         self.queue.push_front(command);
+                        self.wake.notify_one();
                         return Ok(());
                     }
                 }
@@ -706,6 +726,9 @@ impl Worker {
                 Ok(false) => {}
                 Err(error) => self.completed(&command, Err(error)).await?,
             }
+            if !self.queue.is_empty() || self.cleanup.is_some() {
+                self.wake.notify_one();
+            }
             self.status(None);
             return Ok(());
         }
@@ -716,6 +739,7 @@ impl Worker {
                 self.completed(&command, Err("media_connection_timeout"))
                     .await?;
                 self.cleanup = Some("media_connection_timeout");
+                self.wake.notify_one();
                 return Ok(());
             }
             if self.media.as_ref().is_some_and(Media::is_connected) {
@@ -725,6 +749,7 @@ impl Worker {
                 if let Err(error) = self.execute(command.clone()) {
                     self.completed(&command, Err(error)).await?;
                     self.cleanup = Some(error);
+                    self.wake.notify_one();
                 }
                 return Ok(());
             }
@@ -734,6 +759,7 @@ impl Worker {
                 if self.modem_active && media.is_connected() && call.state != "ringing" && !media.audio_started() {
                     if let Err(error) = media.start_audio(&self.manager.recordings) {
                         self.cleanup = Some(error);
+                        self.wake.notify_one();
                         return Ok(());
                     }
                     if let Some(timeline) = &self.timeline { timeline.mark("audio helper started"); }
@@ -746,6 +772,7 @@ impl Worker {
             }
             if call.state == "dialing" && self.call_started.elapsed() > Duration::from_secs(60) {
                 self.cleanup = Some("no_answer");
+                self.wake.notify_one();
             }
         }
         if Instant::now() >= self.next_poll {
@@ -803,12 +830,25 @@ impl Worker {
                 self.completed(&command, outcome).await?;
                 if outcome.is_err() && command.action != "dtmf" {
                     self.cleanup = Some("modem_command_failed");
+                    self.wake.notify_one();
                 }
                 if outcome.is_ok() && matches!(command.action.as_str(), "answer" | "dial") {
                     self.mark(&format!("{} acknowledged by the modem", command.action));
                 }
                 if outcome.is_ok() && command.action == "answer" {
                     self.event("answering", false, None).await?;
+                    // Overlap QAHW helper initialization (~300-500 ms) with carrier bearer
+                    // connection instead of waiting for AT+CLCC to flip to active.
+                    if let Some(media) = self.media.as_mut() {
+                        if media.is_connected() && !media.audio_started() {
+                            if let Err(error) = media.start_audio(&self.manager.recordings) {
+                                self.cleanup = Some(error);
+                                self.wake.notify_one();
+                            } else if let Some(timeline) = &self.timeline {
+                                timeline.mark("audio helper pre-started on answer");
+                            }
+                        }
+                    }
                 }
                 if outcome.is_ok() && command.action == "dial" {
                     if let Some(media) = self.media.as_mut() {
@@ -818,6 +858,7 @@ impl Worker {
                     self.physical_direction = Some("mo".into());
                 }
                 self.next_poll = Instant::now();
+                self.wake.notify_one();
             }
             Work::Status(Err(error)) => self.status(Some(error)),
             Work::Status(Ok(calls)) => {
@@ -888,7 +929,7 @@ impl Worker {
                 self.physical_id = Some(id);
                 self.physical_direction = Some(direction.into());
                 self.modem_seen = true;
-                if state != "dialing" && state != "alerting" {
+                if state != "dialing" && state != "alerting" && state != "active" {
                     if let Some(media) = self.media.as_mut() { media.stop_early().await; }
                 }
                 if state == "active" && !self.modem_active { self.mark("modem reports the call active"); }
@@ -899,12 +940,14 @@ impl Worker {
                             if media.is_connected() && !media.audio_started() {
                                 if let Err(error) = media.start_audio(&self.manager.recordings) {
                                     self.cleanup = Some(error);
+                                    self.wake.notify_one();
                                 } else if let Some(timeline) = &self.timeline {
                                     timeline.mark("audio helper started");
                                 }
                             }
                         } else if self.call_started.elapsed() > Duration::from_secs(15) {
                             self.cleanup = Some("media_unavailable");
+                            self.wake.notify_one();
                         }
                     }
                     "releasing" => self.finish("remote_hangup").await?,
@@ -1040,13 +1083,13 @@ fn claim_prepared<T>(prepared: &mut HashMap<Uuid, T>, answering: Option<Uuid>) -
     (kept, prepared.drain().map(|(_, media)| media).collect())
 }
 
-/// How soon the modem is asked about calls again: quickly while a call is being set up or
-/// rung, so ringing, answering and pickup are noticed within a quarter second.
+/// How soon the modem is asked about calls again: fast during setup so alerting/pickup
+/// is noticed within 100 ms, and 500 ms while idle to halve incoming ring detection delay.
 fn poll_interval(call: Option<&str>, modem_active: bool) -> Duration {
     match call {
-        None => Duration::from_secs(1),
+        None => Duration::from_millis(500),
         Some(_) if modem_active => Duration::from_secs(1),
-        Some(_) => Duration::from_millis(250),
+        Some(_) => Duration::from_millis(100),
     }
 }
 
@@ -1355,9 +1398,9 @@ mod tests {
 
     #[test]
     fn the_modem_is_polled_quickly_only_while_a_call_is_being_set_up() {
-        assert_eq!(poll_interval(None, false), Duration::from_secs(1));
+        assert_eq!(poll_interval(None, false), Duration::from_millis(500));
         for state in ["ringing", "answering", "dialing"] {
-            assert_eq!(poll_interval(Some(state), false), Duration::from_millis(250), "{state}");
+            assert_eq!(poll_interval(Some(state), false), Duration::from_millis(100), "{state}");
         }
         assert_eq!(poll_interval(Some("active"), true), Duration::from_secs(1));
     }

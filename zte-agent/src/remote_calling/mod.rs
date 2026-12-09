@@ -1,4 +1,5 @@
 mod audio;
+mod audio_pipeline;
 mod admission;
 mod codec;
 mod connect;

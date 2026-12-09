@@ -5,7 +5,7 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use tokio::net::UnixDatagram;
 
 const HELPER: &str = "/usr/bin/zte_route_hal_voice_test";
@@ -73,7 +73,7 @@ pub fn available() -> Result<(), &'static str> {
 }
 
 pub struct AudioBridge {
-    pub socket: UnixDatagram,
+    pub socket: Arc<UnixDatagram>,
     child: Child,
 }
 impl AudioBridge {
@@ -127,7 +127,7 @@ impl AudioBridge {
         let child_process = command.spawn().map_err(|_| "audio_helper_start")?;
         drop(child);
         Ok(Self {
-            socket,
+            socket: Arc::new(socket),
             child: child_process,
         })
     }
